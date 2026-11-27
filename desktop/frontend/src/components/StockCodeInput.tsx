@@ -73,6 +73,7 @@ export function StockCodeInput({
   }, []);
 
   useEffect(() => {
+    const current = ++requestId.current;
     const query = lookupToken.trim();
     if (!query || query.length < 2 || completeCode) {
       setSuggestions([]);
@@ -80,7 +81,6 @@ export function StockCodeInput({
       if (completeCode) setOpen(false);
       return;
     }
-    const current = ++requestId.current;
     setLoading(true);
     const timer = window.setTimeout(async () => {
       try {
@@ -95,7 +95,6 @@ export function StockCodeInput({
         if (current === requestId.current) {
           setSuggestions(items || []);
           setActiveIndex(0);
-          setOpen(true);
         }
       } catch {
         if (current === requestId.current) setSuggestions([]);
@@ -103,7 +102,10 @@ export function StockCodeInput({
         if (current === requestId.current) setLoading(false);
       }
     }, 180);
-    return () => window.clearTimeout(timer);
+    return () => {
+      window.clearTimeout(timer);
+      requestId.current += 1;
+    };
   }, [completeCode, lookupToken, market]);
 
   const applyValue = useCallback((next: string) => {
@@ -138,7 +140,9 @@ export function StockCodeInput({
   }, [applyValue, digits, onCommit]);
 
   return (
-    <div className="stock-code-input" ref={wrapperRef} onKeyDown={(event) => {
+    <div className="stock-code-input" ref={wrapperRef} onBlur={(event) => {
+      if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setOpen(false);
+    }} onKeyDown={(event) => {
       if (event.key !== "Escape" || (!showStockSuggest && !showMarketConfirm)) return;
       event.preventDefault();
       event.stopPropagation();
@@ -199,7 +203,7 @@ export function StockCodeInput({
         aria-invalid={inputAriaInvalid}
         aria-describedby={inputAriaDescribedBy}
         aria-autocomplete="list"
-        aria-expanded={open}
+        aria-expanded={showStockSuggest || showMarketConfirm}
       />
       {showMarketConfirm && (
         <div className="market-confirm" role="group" aria-label="选择市场">

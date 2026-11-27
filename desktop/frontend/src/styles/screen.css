@@ -1,3 +1,4 @@
+.screen-panel-container { gap: var(--space-4); }
 .quote-table { min-width: 0; overflow-x: auto; }
 .stock-comparison-table { width: 100%; min-width: 740px; table-layout: fixed; border-collapse: separate; border-spacing: 0; background: var(--surface); font-size: var(--fs-data); }
 .stock-comparison-table th, .stock-comparison-table td { padding: 8px 12px; border-bottom: 1px solid var(--line-soft); text-align: right; white-space: nowrap; }
@@ -46,7 +47,8 @@
 .stock-mobile-list .row-button-group { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-2); }
 .stock-mobile-list .row-button-group button { width: 100%; min-width: var(--touch-height); padding-inline: 6px; }
 .stock-mobile-list .stock-details { margin-top: var(--space-3); padding: var(--space-3); }
-.screen-criteria-summary { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-3); justify-content: space-between; color: var(--text-secondary); font-size: var(--fs-label); }
+.screen-criteria-summary { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2) var(--space-4); justify-content: space-between; color: var(--text-secondary); font-size: var(--fs-label); line-height: 1.6; }
+.screen-criteria-summary > span { min-width: 0; overflow-wrap: anywhere; text-wrap: pretty; }
 .screen-result-summary { display: flex; flex-wrap: wrap; gap: var(--space-2) var(--space-5); align-items: baseline; margin: 0; padding-block: var(--space-2); border-bottom: 1px solid var(--line-soft); }
 .screen-result-summary > div { display: flex; align-items: baseline; gap: var(--space-2); min-width: 0; }
 .screen-result-summary dt { color: var(--text-secondary); font-size: var(--fs-label); }
@@ -57,12 +59,12 @@
 .screen-current-conditions > p, .screen-result-conditions { margin: 0; overflow-wrap: anywhere; font-size: var(--fs-caption); line-height: 1.6; }
 .screen-result-conditions { margin-bottom: var(--space-2); color: var(--warning); }
 
-.screen-mode-note { margin: 0; color: var(--text-secondary); font-size: var(--fs-caption); line-height: 1.45; white-space: nowrap; }
+.screen-mode-note { margin: 0; color: var(--text-secondary); font-size: var(--fs-caption); line-height: 1.6; text-wrap: pretty; }
 .screen-mode-note .workspace-boundary { margin: 0; font-size: inherit; line-height: inherit; }
 .screen-criteria-sheet { display: flex; flex-direction: column; background: var(--surface); width: min(620px,100%); max-height: calc(90dvh - var(--safe-top)); padding: 0; overflow: hidden; }
 .screen-criteria-sheet > header, .screen-criteria-sheet > footer { display: flex; flex: 0 0 auto; align-items: center; justify-content: space-between; gap: var(--space-3); padding: var(--space-4); }
 .screen-criteria-sheet > header { border-bottom: 1px solid var(--line-soft); }
-.screen-criteria-sheet > header h3 { margin: 0; }
+.screen-criteria-sheet > header h3 { margin: 0; font-size: var(--fs-title); line-height: 1.4; }
 .screen-criteria-sheet-body { flex: 1 1 auto; min-height: 0; padding: var(--space-4); overflow: auto; overscroll-behavior: contain; }
 .screen-criteria-sheet > footer { border-top: 1px solid var(--line-soft); }
 .screen-criteria-sheet-backdrop { align-items: flex-end; }

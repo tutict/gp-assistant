@@ -286,7 +286,7 @@
   }
   .criteria-field-group > header {
     display: grid;
-    gap: 3px;
+    gap: var(--space-1);
     align-items: start;
   }
   .criteria-toggle-row {

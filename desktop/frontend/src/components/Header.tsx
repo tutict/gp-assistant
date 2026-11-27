@@ -1,5 +1,4 @@
 import { CircleHelp, Menu, Moon, Search, Settings, Sun, X } from "lucide-react";
-import { useEffect, useRef } from "react";
 import type { Ref } from "react";
 import type { DataStatus, LlmSettings } from "../types";
 import type { SettingDescriptor } from "../lib/settingsRegistry";
@@ -7,6 +6,7 @@ import { formatBytes, formatMarketRefreshDate } from "../lib/format";
 import { StockCodeInput } from "./StockCodeInput";
 import { SettingsSheet } from "./settings/SettingsSheet";
 import { IconButton } from "./ui/IconButton";
+import { Sheet } from "./ui/Sheet";
 
 interface HeaderProps {
   theme: "dark" | "light";
@@ -20,6 +20,7 @@ interface HeaderProps {
   onSearchCodeChange: (value: string) => void;
   onSearchCommit: (value: string) => void;
   onToggleHelp: () => void;
+  onCloseHelp?: () => void;
   onToggleSettings: () => void;
   onCloseSettings?: () => void;
   onToggleTheme: () => void;
@@ -63,6 +64,7 @@ export function Header({
   onSearchCodeChange,
   onSearchCommit,
   onToggleHelp,
+  onCloseHelp,
   onToggleSettings,
   onCloseSettings,
   onToggleTheme,
@@ -77,24 +79,6 @@ export function Header({
       ?? dataStatus?.universe_updated_at
     ));
   const cacheFreshness = freshnessLabel(dataStatus);
-  const helpRef = useRef<HTMLElement>(null);
-  const previouslyFocusedRef = useRef<HTMLElement | null>(null);
-
-  useEffect(() => {
-    if (!shortcutHelpOpen) {
-      previouslyFocusedRef.current?.focus();
-      previouslyFocusedRef.current = null;
-      return;
-    }
-    const activeElement = document.activeElement;
-    previouslyFocusedRef.current = activeElement && typeof (activeElement as HTMLElement).focus === "function"
-      ? activeElement as HTMLElement
-      : null;
-    const timer = window.setTimeout(() => {
-      helpRef.current?.querySelector<HTMLButtonElement>("button")?.focus();
-    }, 0);
-    return () => window.clearTimeout(timer);
-  }, [shortcutHelpOpen]);
 
   return (
     <>
@@ -179,43 +163,27 @@ export function Header({
         onLlmSettingsChange={onLlmSettingsChange}
       />
 
-      {shortcutHelpOpen ? (
-        <div className="shortcut-help-backdrop" onMouseDown={onToggleHelp}>
-          <section
-            ref={helpRef}
-            className="shortcut-help"
-            role="dialog"
-            aria-modal="true"
-            aria-label="快捷键帮助"
-            onMouseDown={(event) => event.stopPropagation()}
-            onKeyDown={(event) => {
-              if (event.key === "Escape") {
-                event.preventDefault();
-                event.stopPropagation();
-                onToggleHelp();
-                return;
-              }
-              if (event.key !== "Tab") return;
-              event.preventDefault();
-              helpRef.current?.querySelector<HTMLButtonElement>("button")?.focus();
-            }}
-          >
-            <header>
-              <div><span>桌面快捷键</span><strong>快速定位工作区</strong></div>
-              <IconButton
-                label="关闭快捷键帮助"
-                icon={<X size={18} aria-hidden="true" />}
-                onClick={onToggleHelp}
-              />
-            </header>
-            <dl>
-              {SHORTCUTS.map(([keys, action]) => (
-                <div key={keys}><dt>{keys}</dt><dd>{action}</dd></div>
-              ))}
-            </dl>
-          </section>
-        </div>
-      ) : null}
+      <Sheet
+        open={shortcutHelpOpen}
+        onClose={onCloseHelp || onToggleHelp}
+        label="快捷键帮助"
+        className="shortcut-help"
+        backdropClassName="shortcut-help-backdrop"
+      >
+        <header>
+          <div><span>桌面快捷键</span><strong>快速定位工作区</strong></div>
+          <IconButton
+            label="关闭快捷键帮助"
+            icon={<X size={18} aria-hidden="true" />}
+            onClick={onCloseHelp || onToggleHelp}
+          />
+        </header>
+        <dl>
+          {SHORTCUTS.map(([keys, action]) => (
+            <div key={keys}><dt>{keys}</dt><dd>{action}</dd></div>
+          ))}
+        </dl>
+      </Sheet>
     </>
   );
 }

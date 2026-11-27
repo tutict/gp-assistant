@@ -148,4 +148,93 @@ describe("StockCodeInput", () => {
     }
     await act(async () => renderer.unmount());
   });
+
+  const lookupItems = [{ code: "600519.SH", name: "贵州茅台", industry: "食品饮料" }];
+
+  async function mountLookup() {
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    const listeners = new Map<string, (event: { target: unknown }) => void>();
+    vi.stubGlobal("document", {
+      addEventListener: (type: string, listener: (event: { target: unknown }) => void) => listeners.set(type, listener),
+      removeEventListener: (type: string) => listeners.delete(type),
+    });
+    let search!: () => Promise<void>;
+    vi.stubGlobal("window", {
+      setTimeout: (callback: () => Promise<void>) => { search = callback; return 1; },
+      clearTimeout: vi.fn(),
+    });
+    const optionElement = {};
+    const wrapperElement = { contains: (target: unknown) => target === optionElement };
+    const renderInput = (value: string) => <StockCodeInput id="lookup" value={value} onChange={vi.fn()} />;
+    let renderer!: ReactTestRenderer;
+    await act(async () => {
+      renderer = create(renderInput("贵州"), {
+        createNodeMock: (element) => element.type === "div" ? wrapperElement : null,
+      });
+    });
+    await act(async () => renderer.root.findByType("input").props.onFocus());
+    return { renderer, renderInput, search: () => search(), listeners, wrapperElement, optionElement };
+  }
+
+  it.each(["pointerdown", "blur"])("keeps suggestions dismissed after %s while a lookup is pending", async (dismissal) => {
+    let finish!: (items: typeof lookupItems) => void;
+    getJsonMock.mockReset().mockReturnValue(new Promise((resolve) => { finish = resolve; }));
+    const lookup = await mountLookup();
+    let pending!: Promise<void>;
+    await act(async () => { pending = lookup.search(); });
+
+    await act(async () => {
+      if (dismissal === "pointerdown") lookup.listeners.get("pointerdown")?.({ target: {} });
+      else lookup.renderer.root.findByProps({ className: "stock-code-input" }).props.onBlur?.({
+        currentTarget: lookup.wrapperElement, relatedTarget: {},
+      });
+      finish(lookupItems);
+      await pending;
+    });
+
+    expect(lookup.renderer.root.findAllByProps({ className: "stock-suggest" })).toHaveLength(0);
+    expect(lookup.renderer.root.findByType("input").props["aria-expanded"]).toBe(false);
+    await act(async () => lookup.renderer.unmount());
+  });
+
+  it("closes loaded suggestions when keyboard focus leaves the lookup", async () => {
+    getJsonMock.mockReset().mockResolvedValue(lookupItems);
+    const lookup = await mountLookup();
+    await act(async () => { await lookup.search(); });
+    expect(lookup.renderer.root.findAllByProps({ className: "stock-suggest" })).toHaveLength(1);
+
+    await act(async () => lookup.renderer.root.findByProps({ className: "stock-code-input" }).props.onBlur?.({
+      currentTarget: lookup.wrapperElement, relatedTarget: {},
+    }));
+
+    expect(lookup.renderer.root.findAllByProps({ className: "stock-suggest" })).toHaveLength(0);
+    await act(async () => lookup.renderer.unmount());
+  });
+
+  it("keeps suggestions available when focus moves to an option", async () => {
+    getJsonMock.mockReset().mockResolvedValue(lookupItems);
+    const lookup = await mountLookup();
+    await act(async () => { await lookup.search(); });
+    await act(async () => lookup.renderer.root.findByProps({ className: "stock-code-input" }).props.onBlur?.({
+      currentTarget: lookup.wrapperElement, relatedTarget: lookup.optionElement,
+    }));
+
+    expect(lookup.renderer.root.findAllByProps({ className: "stock-suggest" })).toHaveLength(1);
+    expect(lookup.renderer.root.findByType("input").props["aria-expanded"]).toBe(true);
+    await act(async () => lookup.renderer.unmount());
+  });
+
+  it.each(["", "贵", "600519.SH"])("ignores a pending lookup after the query changes to %j", async (value) => {
+    let finish!: (items: typeof lookupItems) => void;
+    getJsonMock.mockReset().mockReturnValue(new Promise((resolve) => { finish = resolve; }));
+    const lookup = await mountLookup();
+    let pending!: Promise<void>;
+    await act(async () => { pending = lookup.search(); });
+    await act(async () => lookup.renderer.update(lookup.renderInput(value)));
+    await act(async () => { finish(lookupItems); await pending; });
+
+    expect(lookup.renderer.root.findAllByProps({ className: "stock-suggest" })).toHaveLength(0);
+    expect(lookup.renderer.root.findByType("input").props["aria-expanded"]).toBe(false);
+    await act(async () => lookup.renderer.unmount());
+  });
 });

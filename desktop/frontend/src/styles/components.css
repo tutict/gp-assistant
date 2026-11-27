@@ -80,30 +80,30 @@
   display: grid;
   min-width: 0;
   align-items: start;
-  gap: 3px;
-  padding-bottom: var(--space-2);
+  gap: var(--space-1);
+  padding-bottom: var(--space-3);
 }
 
 .criteria-field-group > header > strong {
   color: var(--text);
-  font-size: var(--fs-label);
-  font-weight: 720;
-  line-height: 1.2;
-  white-space: nowrap;
+  font-size: var(--fs-body);
+  font-weight: 650;
+  line-height: 1.4;
+  text-wrap: balance;
 }
 
 .criteria-field-group > header > span {
   min-width: 0;
   color: var(--text-tertiary);
   font-size: var(--fs-caption);
-  line-height: 1.25;
+  line-height: 1.5;
   overflow-wrap: anywhere;
 }
 
 .criteria-field-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
-  gap: var(--space-2) var(--space-3);
+  grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+  gap: var(--space-3) var(--space-4);
   align-items: end;
 }
 
@@ -112,9 +112,9 @@
 }
 
 .criteria-field-grid .form-row label {
-  margin-bottom: 4px;
+  margin: 0;
   font-size: var(--fs-caption);
-  line-height: 1.2;
+  line-height: 1.4;
 }
 
 .criteria-num-field input {
@@ -124,6 +124,15 @@
 
 .criteria-sort-dir-field {
   flex: 0 0 auto;
+}
+
+.criteria-sort-dir-field .segmented {
+  width: 100%;
+  min-height: var(--control-height);
+}
+
+.criteria-sort-dir-field .segmented > button {
+  flex: 1 1 0;
 }
 
 .segmented {
@@ -170,10 +179,11 @@
 .criteria-toggle-row {
   display: flex;
   grid-column: 1 / -1;
-  align-items: end;
+  flex-wrap: wrap;
+  align-items: center;
   gap: var(--space-2);
   min-width: 0;
-  padding-bottom: 2px;
+  padding-bottom: 0;
 }
 
 .toggle-chip {

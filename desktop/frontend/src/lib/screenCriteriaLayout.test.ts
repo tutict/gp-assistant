@@ -22,12 +22,12 @@ describe("screen criteria layout contract", () => {
     }
   });
 
-  it("keeps criteria group headers split into title and description rows", () => {
+  it("separates group titles from field labels and supporting descriptions", () => {
     expect(componentsCss).toMatch(
-      /\.criteria-field-group > header\s*\{[^}]*display:\s*grid[^}]*gap:\s*3px/,
+      /\.criteria-field-group > header\s*\{[^}]*display:\s*grid[^}]*gap:\s*var\(--space-1\)/,
     );
     expect(componentsCss).toMatch(
-      /\.criteria-field-group > header > strong\s*\{[^}]*font-size:\s*var\(--fs-label\)/,
+      /\.criteria-field-group > header > strong\s*\{[^}]*font-size:\s*var\(--fs-body\)/,
     );
     expect(componentsCss).toMatch(
       /\.criteria-field-group > header > span\s*\{[^}]*font-size:\s*var\(--fs-caption\)/,
@@ -36,7 +36,7 @@ describe("screen criteria layout contract", () => {
 
   it("keeps custom screen criteria in desktop columns with a mobile collapse", () => {
     expect(pagesCss).toMatch(
-      /@media \(min-width: 1100px\)[\s\S]*?\.custom-screen-criteria\s*\{[^}]*grid-template-columns:\s*1\.1fr 1\.6fr 1\.4fr/,
+      /@media \(min-width: 1280px\)[\s\S]*?\.custom-screen-criteria\s*\{[^}]*grid-template-columns:\s*minmax\(0, 1fr\) minmax\(0, 1\.35fr\) minmax\(0, 1\.25fr\)/,
     );
     expect(responsiveCss).toMatch(
       /@media \(max-width: 768px\)[\s\S]*?\.custom-screen-criteria\s*\{[^}]*grid-template-columns:\s*1fr/,
@@ -52,12 +52,12 @@ describe("screen criteria layout contract", () => {
     expect(pagesCss).toMatch(/\.adaptive-advanced\[open\] > summary::before\s*\{[^}]*transform:\s*rotate\(90deg\)/);
   });
 
-  it("overrides shared touch-height controls for dense desktop criteria forms", () => {
+  it("aligns desktop controls to their form columns and preserves mobile touch heights", () => {
     expect(pagesCss).toMatch(
       /\.screen-panel-controls \.criteria-field-grid \.form-row input,[\s\S]*?\.screen-panel-controls \.criteria-field-grid \.form-row select\s*\{[^}]*min-height:\s*var\(--control-height\)/,
     );
     expect(pagesCss).toMatch(
-      /\.screen-panel-controls \.criteria-num-field input\s*\{[^}]*width:\s*132px/,
+      /\.screen-panel-controls \.criteria-num-field input\s*\{[^}]*width:\s*100%/,
     );
     expect(responsiveCss).toMatch(
       /@media \(max-width: 768px\)[\s\S]*?\.criteria-field-grid \.form-row input,[\s\S]*?\.adaptive-advanced > summary\s*\{[^}]*min-height:\s*var\(--touch-comfort\)/,

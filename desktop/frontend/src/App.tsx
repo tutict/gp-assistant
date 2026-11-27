@@ -367,6 +367,7 @@ export default function App({ onMounted }: AppProps) {
         onSearchCodeChange={setSearchCode}
         onSearchCommit={handleGlobalSearchCommit}
         onToggleHelp={toggleShortcutHelp}
+        onCloseHelp={() => setShortcutHelpOpen(false)}
         onToggleSettings={toggleSettings}
         onCloseSettings={() => setSettingsOpen(false)}
         onToggleTheme={toggleTheme}

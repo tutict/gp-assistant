@@ -44,6 +44,34 @@ describe("Header", () => {
     await act(async () => renderer.unmount());
   });
 
+  it("closes shortcut help through the explicit close callback", async () => {
+    const onCloseHelp = vi.fn();
+    const onToggleHelp = vi.fn();
+    const props = { ...commonProps, onCloseHelp, onToggleHelp };
+    let renderer!: ReactTestRenderer;
+    await act(async () => {
+      renderer = create(<Header {...props} theme="dark" searchCode="" watchlistCount={0}
+        dataStatus={null} shortcutHelpOpen onSearchCommit={vi.fn()} />);
+    });
+    await act(async () => renderer.root.findByProps({ "aria-label": "关闭快捷键帮助" }).props.onClick());
+    expect(onCloseHelp).toHaveBeenCalledOnce();
+    expect(onToggleHelp).not.toHaveBeenCalled();
+    await act(async () => renderer.unmount());
+  });
+
+  it("locks background scrolling only while shortcut help is open", async () => {
+    const body = { style: { overflow: "scroll" } };
+    vi.stubGlobal("document", { body, addEventListener: vi.fn(), removeEventListener: vi.fn() });
+    const renderHeader = (open: boolean) => <Header {...commonProps} theme="dark" searchCode=""
+      watchlistCount={0} dataStatus={null} shortcutHelpOpen={open} onSearchCommit={vi.fn()} />;
+    let renderer!: ReactTestRenderer;
+    await act(async () => { renderer = create(renderHeader(true)); });
+    expect(body.style.overflow).toBe("hidden");
+    await act(async () => renderer.update(renderHeader(false)));
+    expect(body.style.overflow).toBe("scroll");
+    await act(async () => renderer.unmount());
+  });
+
   it("commits a stock from the global search", async () => {
     const onSearchCommit = vi.fn();
     let renderer!: ReactTestRenderer;
