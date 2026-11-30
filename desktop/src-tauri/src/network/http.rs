@@ -1,5 +1,5 @@
 use crate::market_domain::dates::epoch_millis;
-use crate::network::powershell::powershell_http_get_bytes_with_headers;
+use crate::network::powershell::powershell_http_get_response_with_headers;
 use crate::network::proxy::apply_proxy_url;
 use crate::network::proxy::proxy_from_payload;
 use crate::network::proxy::validate_network_proxy_settings;
@@ -21,6 +21,152 @@ pub(crate) const LLM_MODEL_LIST_MAX_BYTES: usize = 2 * 1024 * 1024;
 
 pub(crate) static HTTP_CLIENT_CACHE: OnceLock<Mutex<HashMap<HttpClientCacheKey, reqwest::Client>>> =
     OnceLock::new();
+
+#[cfg(all(test, windows))]
+mod public_response_limit_tests {
+    use super::*;
+    use crate::network::powershell::response_limit_tests::{
+        chunked_response, declared_response, serve,
+    };
+
+    fn failed_response() -> Vec<u8> {
+        b"HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\nContent-Length: 0\r\n\r\n"
+            .to_vec()
+    }
+
+    #[test]
+    fn reqwest_after_powershell_failure_rejects_oversized_declared_and_streamed_bodies() {
+        tauri::async_runtime::block_on(async {
+            let body = vec![b'x'; 10 * 1024 * 1024 + 1];
+            let mut accepted = Vec::new();
+            for (kind, response) in [
+                ("declared", declared_response(&body, "")),
+                ("chunked", chunked_response(10 * 1024 * 1024 + 1)),
+            ] {
+                let server = serve(vec![failed_response(), response]);
+                let client = reqwest::Client::builder().no_proxy().build().unwrap();
+                match http_get_text_with_headers_first(
+                    &client,
+                    &server.url,
+                    10,
+                    "backend-audit",
+                    "",
+                )
+                .await
+                {
+                    Ok(text) => accepted.push((kind, text.len())),
+                    Err(error) => assert!(
+                        error.contains("上限"),
+                        "unexpected {kind} failure: {error}; requests: {:?}",
+                        server.requests.lock().unwrap()
+                    ),
+                }
+                assert_eq!(server.requests.lock().unwrap().len(), 2);
+            }
+            assert!(
+                accepted.is_empty(),
+                "oversized fallback bodies accepted: {accepted:?}"
+            );
+        });
+    }
+
+    #[test]
+    fn reqwest_fallback_preserves_the_declared_text_charset() {
+        tauri::async_runtime::block_on(async {
+            let server = serve(vec![
+                failed_response(),
+                declared_response(
+                    &[0xb9, 0xc9, 0xc6, 0xb1],
+                    "Content-Type: text/plain; charset=\"GBK\"\r\n",
+                ),
+            ]);
+            let client = reqwest::Client::builder().no_proxy().build().unwrap();
+            let result =
+                http_get_text_with_headers_first(&client, &server.url, 10, "backend-audit", "")
+                    .await;
+            assert!(
+                result.is_ok(),
+                "fallback failed: {result:?}; requests: {:?}",
+                server.requests.lock().unwrap()
+            );
+            let text = result.unwrap();
+            assert_eq!(text, "股票");
+            assert_eq!(
+                server.requests.lock().unwrap().len(),
+                2,
+                "reqwest fallback should follow the PowerShell error"
+            );
+        });
+    }
+
+    #[test]
+    fn powershell_primary_preserves_the_declared_text_charset() {
+        tauri::async_runtime::block_on(async {
+            let server = serve(vec![declared_response(
+                &[0xb9, 0xc9, 0xc6, 0xb1],
+                "Content-Type: text/plain; charset=GBK\r\n",
+            )]);
+            let client = reqwest::Client::builder().no_proxy().build().unwrap();
+            let text =
+                http_get_text_with_headers_first(&client, &server.url, 10, "backend-audit", "")
+                    .await
+                    .expect("PowerShell primary request should decode its declared charset");
+            assert_eq!(text, "股票");
+        });
+    }
+
+    #[test]
+    fn powershell_primary_preserves_quoted_case_varied_charset() {
+        tauri::async_runtime::block_on(async {
+            let server = serve(vec![declared_response(
+                &[0xb9, 0xc9, 0xc6, 0xb1],
+                "Content-Type: text/plain; CHARSET=\"gBk\"\r\n",
+            )]);
+            let client = reqwest::Client::builder().no_proxy().build().unwrap();
+            let text =
+                http_get_text_with_headers_first(&client, &server.url, 10, "backend-audit", "")
+                    .await
+                    .expect("PowerShell primary request should parse a quoted charset parameter");
+            assert_eq!(text, "股票");
+        });
+    }
+
+    #[test]
+    fn powershell_primary_defaults_to_utf8_without_charset() {
+        tauri::async_runtime::block_on(async {
+            let server = serve(vec![declared_response("股票".as_bytes(), "")]);
+            let client = reqwest::Client::builder().no_proxy().build().unwrap();
+            let text =
+                http_get_text_with_headers_first(&client, &server.url, 10, "backend-audit", "")
+                    .await
+                    .expect("PowerShell primary request should default to UTF-8");
+            assert_eq!(text, "股票");
+        });
+    }
+
+    #[test]
+    fn powershell_primary_defaults_to_utf8_for_unsupported_charset() {
+        tauri::async_runtime::block_on(async {
+            let server = serve(vec![declared_response(
+                "股票".as_bytes(),
+                "Content-Type: text/plain; charset=unsupported-encoding\r\n",
+            )]);
+            let client = reqwest::Client::builder().no_proxy().build().unwrap();
+            let text = http_get_text_with_headers_first(
+                &client,
+                &server.url,
+                10,
+                "backend-audit",
+                "",
+            )
+            .await
+            .expect(
+                "PowerShell primary request should default to UTF-8 when charset is unsupported",
+            );
+            assert_eq!(text, "股票");
+        });
+    }
+}
 
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub(crate) struct HttpClientCacheKey {
@@ -187,11 +333,51 @@ pub(crate) fn http_client_cache() -> &'static Mutex<HashMap<HttpClientCacheKey, 
     HTTP_CLIENT_CACHE.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-pub(crate) fn decode_utf8_lossy(bytes: Vec<u8>) -> String {
-    match String::from_utf8(bytes) {
-        Ok(text) => text,
-        Err(error) => String::from_utf8_lossy(&error.into_bytes()).to_string(),
+pub(crate) async fn read_public_response_bytes(
+    mut response: reqwest::Response,
+) -> Result<Vec<u8>, String> {
+    let limit = super::PUBLIC_HTTP_MAX_RESPONSE_BYTES;
+    if response
+        .content_length()
+        .is_some_and(|length| length > limit as u64)
+    {
+        return Err("公开数据响应超过读取上限（10 MiB）".to_string());
     }
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response.chunk().await.map_err(|error| error.to_string())? {
+        if chunk.len() > limit - bytes.len() {
+            return Err("公开数据响应超过读取上限（10 MiB）".to_string());
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    Ok(bytes)
+}
+
+pub(crate) async fn read_public_response_text(
+    response: reqwest::Response,
+) -> Result<String, String> {
+    let content_type = response
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .map(str::to_owned);
+    let bytes = read_public_response_bytes(response).await?;
+    Ok(decode_http_text(&bytes, content_type.as_deref()))
+}
+
+pub(crate) fn decode_http_text(bytes: &[u8], content_type: Option<&str>) -> String {
+    let encoding = content_type
+        .and_then(|value| {
+            value.split(';').find_map(|parameter| {
+                let (name, value) = parameter.split_once('=')?;
+                name.trim()
+                    .eq_ignore_ascii_case("charset")
+                    .then(|| value.trim().trim_matches('"').trim())
+            })
+        })
+        .and_then(|label| encoding_rs::Encoding::for_label(label.as_bytes()))
+        .unwrap_or(encoding_rs::UTF_8);
+    encoding.decode(bytes).0.into_owned()
 }
 
 pub(crate) async fn http_get_text_with_headers_first(
@@ -207,7 +393,7 @@ pub(crate) async fn http_get_text_with_headers_first(
         let powershell_referer = referer.to_string();
         let powershell_result =
             crate::runtime::run_transport_bound("market blocking transport", move || {
-                powershell_http_get_bytes_with_headers(
+                powershell_http_get_response_with_headers(
                     &powershell_url,
                     timeout_secs,
                     &powershell_user_agent,
@@ -216,7 +402,12 @@ pub(crate) async fn http_get_text_with_headers_first(
             })
             .await;
         let powershell_error = match powershell_result {
-            Ok(Ok(bytes)) => return Ok(decode_utf8_lossy(bytes)),
+            Ok(Ok(response)) => {
+                return Ok(decode_http_text(
+                    &response.body,
+                    response.content_type.as_deref(),
+                ))
+            }
             Ok(Err(error)) => error,
             Err(error) => format!("PowerShell HTTP task failed: {error}"),
         };
@@ -229,7 +420,7 @@ pub(crate) async fn http_get_text_with_headers_first(
             .await
         {
             Ok(response) if response.status().is_success() => {
-                response.text().await.map_err(|error| error.to_string())
+                read_public_response_text(response).await
             }
             Ok(response) => Err(format!(
                 "PowerShell: {powershell_error}; reqwest HTTP {}",

@@ -206,14 +206,14 @@ pub fn backtest_with_source(
         ),
     };
     let benchmark_enabled = normalize_backtest_benchmark(&request.benchmark) != "none";
-    let benchmark_curve = if benchmark_enabled {
+    let (benchmark_curve, benchmark_symbols) = if benchmark_enabled {
         equal_weight_benchmark_curve(
             &histories,
             initial_cash,
             parse_date(&request.start_date).ok(),
         )
     } else {
-        Vec::new()
+        (Vec::new(), Vec::new())
     };
 
     let (total_return, annualized_return, max_drawdown) =
@@ -282,7 +282,10 @@ pub fn backtest_with_source(
         ));
     }
     if benchmark_enabled {
-        notes.push("基准为候选池买入持有等权曲线，用于衡量调仓与成本后的超额收益。".to_string());
+        notes.push(
+            "基准为回测首个交易日有报价的候选池买入持有等权曲线，起始无报价的标的不计入基准。"
+                .to_string(),
+        );
     }
     let history_by_code = histories
         .iter()
@@ -346,11 +349,7 @@ pub fn backtest_with_source(
         equity_curve: simulation.equity_curve,
         benchmark_curve,
         symbols: reported_symbols,
-        benchmark_symbols: if benchmark_enabled {
-            available_symbols
-        } else {
-            Vec::new()
-        },
+        benchmark_symbols,
         rebalance_dates: simulation
             .rebalance_dates
             .iter()

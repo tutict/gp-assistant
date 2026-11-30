@@ -64,7 +64,11 @@ fn tencent_quote_refresh_preserves_an_existing_st_flag() {
         "000001.SZ".to_string(),
         json!({"is_st": true}).as_object().unwrap().clone(),
     )]);
-    let stocks = parse_tencent_quotes(&format!("v_sz000001=\"{}\";", fields.join("~")), &seed, false);
+    let stocks = parse_tencent_quotes(
+        &format!("v_sz000001=\"{}\";", fields.join("~")),
+        &seed,
+        false,
+    );
     assert_eq!(stocks[0]["is_st"], true);
 }
 
@@ -2038,6 +2042,84 @@ fn sina_quarterly_eps_parser_extracts_table_cells() {
         rows[1].get("period").and_then(Value::as_str),
         Some("2025Q1")
     );
+}
+
+#[test]
+fn sina_eps_response_reader_bounds_body_and_preserves_gbk() {
+    use std::{
+        io::{Read, Write},
+        net::TcpListener,
+        thread,
+        time::Duration,
+    };
+
+    fn serve_response(body: Vec<u8>, declared_length: usize) -> (String, thread::JoinHandle<()>) {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind Sina EPS fixture");
+        let address = listener.local_addr().expect("Sina EPS fixture address");
+        let worker = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().expect("accept Sina EPS request");
+            stream
+                .set_read_timeout(Some(Duration::from_secs(2)))
+                .expect("set request read timeout");
+            stream
+                .set_write_timeout(Some(Duration::from_secs(2)))
+                .expect("set response write timeout");
+            let mut request = Vec::new();
+            let mut chunk = [0_u8; 1024];
+            while !request.windows(4).any(|bytes| bytes == b"\r\n\r\n") {
+                let read = stream.read(&mut chunk).expect("read Sina EPS request");
+                assert_ne!(read, 0, "Sina EPS request ended before headers");
+                request.extend_from_slice(&chunk[..read]);
+            }
+            let headers = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {declared_length}\r\nConnection: close\r\n\r\n"
+            );
+            stream
+                .write_all(headers.as_bytes())
+                .expect("write Sina EPS fixture headers");
+            stream
+                .write_all(&body)
+                .expect("write Sina EPS fixture body");
+        });
+        (format!("http://{address}/sina-eps"), worker)
+    }
+
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .timeout(Duration::from_secs(3))
+        .build()
+        .expect("Sina EPS fixture client");
+    tokio::runtime::Runtime::new()
+        .expect("Sina EPS fixture runtime")
+        .block_on(async {
+            let gbk = vec![0xB9, 0xC9, 0xC6, 0xB1];
+            let (url, worker) = serve_response(gbk, 4);
+            let response = client
+                .get(url)
+                .send()
+                .await
+                .expect("fetch GBK Sina EPS fixture");
+            let text = crate::market::providers::eps::read_sina_eps_response(response)
+                .await
+                .expect("read GBK Sina EPS response");
+            worker.join().expect("join GBK Sina EPS fixture");
+            assert_eq!(text, "股票");
+
+            let declared_length = crate::network::PUBLIC_HTTP_MAX_RESPONSE_BYTES + 1;
+            let (url, worker) = serve_response(Vec::new(), declared_length);
+            let response = client
+                .get(url)
+                .send()
+                .await
+                .expect("fetch oversized Sina EPS fixture headers");
+            let result = crate::market::providers::eps::read_sina_eps_response(response).await;
+            worker.join().expect("join oversized Sina EPS fixture");
+            let error = result.expect_err("oversized declared response must be rejected");
+            assert!(
+                error.contains("上限"),
+                "unexpected size-limit error: {error}"
+            );
+        });
 }
 
 #[test]

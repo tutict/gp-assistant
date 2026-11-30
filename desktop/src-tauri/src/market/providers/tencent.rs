@@ -127,8 +127,7 @@ pub(crate) async fn fetch_tencent_quotes(
                 )
                 .await;
             }
-            let bytes = response
-                .bytes()
+            let bytes = crate::network::http::read_public_response_bytes(response)
                 .await
                 .map_err(|error| format!("Tencent quote body read failed: {error}"))?;
             let byte_len = bytes.len();

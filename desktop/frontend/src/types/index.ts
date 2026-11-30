@@ -798,6 +798,16 @@ export interface NewsEvidence {
   summary?: string | null;
   source: string;
   source_tier?: string;
+  event_type?:
+    | "order_contract"
+    | "capacity_production"
+    | "financial_performance"
+    | "policy_regulation"
+    | "risk_incident"
+    | "corporate_action"
+    | "market_sentiment"
+    | "unknown";
+  event_confidence?: "高" | "中" | "低";
   published_at?: string | null;
   url?: string | null;
   stock_codes?: string[];
@@ -812,6 +822,7 @@ export interface NewsImpactFinding {
   target: string;
   direction: string;
   confidence: string;
+  evidence_confidence?: "高" | "中" | "低";
   impact_chain: string;
   evidence?: NewsEvidence[];
   pending_checks?: string[];

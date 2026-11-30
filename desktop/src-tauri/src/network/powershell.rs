@@ -7,14 +7,39 @@ use base64::Engine;
 #[cfg(not(mobile))]
 use std::process::Command;
 
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct PowerShellHttpResponse {
+    pub(crate) body: Vec<u8>,
+    pub(crate) content_type: Option<String>,
+}
+
+#[cfg(windows)]
+#[derive(serde::Deserialize)]
+struct PowerShellResponseEnvelope {
+    body: String,
+    #[serde(default)]
+    content_type: Option<String>,
+}
+
 #[cfg(windows)]
 pub(crate) fn powershell_http_get_bytes(url: &str, timeout_secs: u64) -> Result<Vec<u8>, String> {
+    powershell_http_get_response(url, timeout_secs).map(|response| response.body)
+}
+
+#[cfg(windows)]
+pub(crate) fn powershell_http_get_response(
+    url: &str,
+    timeout_secs: u64,
+) -> Result<PowerShellHttpResponse, String> {
     let timeout_ms = timeout_secs.saturating_mul(1000).max(1000).to_string();
     let script = r#"& {
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
+[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
+$OutputEncoding = [Console]::OutputEncoding
 $u = $env:GP_HTTP_URL
 $timeoutMs = [int]$env:GP_HTTP_TIMEOUT_MS
+$maxBytes = [long]$env:GP_HTTP_MAX_BYTES
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 $request = [System.Net.WebRequest]::Create($u)
 $request.Method = 'GET'
@@ -27,12 +52,25 @@ if ($request -is [System.Net.HttpWebRequest]) {
 }
 $response = $request.GetResponse()
 try {
+  if ($response.ContentLength -gt $maxBytes) { throw 'PowerShell HTTP 响应超过读取上限' }
   $stream = $response.GetResponseStream()
   $memory = New-Object System.IO.MemoryStream
-  $stream.CopyTo($memory)
-  [Convert]::ToBase64String($memory.ToArray())
+  $buffer = New-Object byte[] 65536
+  while (($read = $stream.Read($buffer, 0, $buffer.Length)) -gt 0) {
+    if ($read -gt ($maxBytes - $memory.Length)) { throw 'PowerShell HTTP 响应超过读取上限' }
+    $memory.Write($buffer, 0, $read)
+  }
+  $contentType = $response.ContentType
+  if ([string]::IsNullOrWhiteSpace($contentType)) { $contentType = $null }
+  $envelope = [ordered]@{
+    body = [Convert]::ToBase64String($memory.ToArray())
+    content_type = $contentType
+  }
+  $json = ConvertTo-Json -InputObject $envelope -Compress
+  [Convert]::ToBase64String([System.Text.Encoding]::UTF8.GetBytes($json))
 } finally {
   if ($stream) { $stream.Dispose() }
+  if ($memory) { $memory.Dispose() }
   if ($response) { $response.Dispose() }
 }
 }"#;
@@ -45,6 +83,10 @@ try {
     let output = command
         .env("GP_HTTP_URL", url)
         .env("GP_HTTP_TIMEOUT_MS", timeout_ms.as_str())
+        .env(
+            "GP_HTTP_MAX_BYTES",
+            super::PUBLIC_HTTP_MAX_RESPONSE_BYTES.to_string(),
+        )
         .args([
             "-NoLogo",
             "-NoProfile",
@@ -68,18 +110,19 @@ try {
             truncate_for_note(detail, 240)
         ));
     }
-    let encoded = String::from_utf8_lossy(&output.stdout);
-    let encoded = encoded.trim();
-    if encoded.is_empty() {
-        return Err("PowerShell HTTP 返回空响应".to_string());
-    }
-    general_purpose::STANDARD
-        .decode(encoded)
-        .map_err(|error| format!("PowerShell HTTP 响应解码失败：{error}"))
+    decode_response_envelope(&output.stdout)
 }
 
 #[cfg(not(windows))]
 pub(crate) fn powershell_http_get_bytes(_url: &str, _timeout_secs: u64) -> Result<Vec<u8>, String> {
+    Err("PowerShell HTTP fallback only runs on Windows".to_string())
+}
+
+#[cfg(not(windows))]
+pub(crate) fn powershell_http_get_response(
+    _url: &str,
+    _timeout_secs: u64,
+) -> Result<PowerShellHttpResponse, String> {
     Err("PowerShell HTTP fallback only runs on Windows".to_string())
 }
 
@@ -90,12 +133,26 @@ pub(crate) fn powershell_http_get_bytes_with_headers(
     user_agent: &str,
     referer: &str,
 ) -> Result<Vec<u8>, String> {
+    powershell_http_get_response_with_headers(url, timeout_secs, user_agent, referer)
+        .map(|response| response.body)
+}
+
+#[cfg(windows)]
+pub(crate) fn powershell_http_get_response_with_headers(
+    url: &str,
+    timeout_secs: u64,
+    user_agent: &str,
+    referer: &str,
+) -> Result<PowerShellHttpResponse, String> {
     let timeout_ms = timeout_secs.saturating_mul(1000).max(1000).to_string();
     let script = r#"& {
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
+[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
+$OutputEncoding = [Console]::OutputEncoding
 $u = $env:GP_HTTP_URL
 $timeoutMs = [int]$env:GP_HTTP_TIMEOUT_MS
+$maxBytes = [long]$env:GP_HTTP_MAX_BYTES
 $ua = $env:GP_HTTP_UA
 $referer = $env:GP_HTTP_REFERER
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
@@ -111,12 +168,25 @@ if ($request -is [System.Net.HttpWebRequest]) {
 }
 $response = $request.GetResponse()
 try {
+  if ($response.ContentLength -gt $maxBytes) { throw 'PowerShell HTTP 响应超过读取上限' }
   $stream = $response.GetResponseStream()
   $memory = New-Object System.IO.MemoryStream
-  $stream.CopyTo($memory)
-  [Convert]::ToBase64String($memory.ToArray())
+  $buffer = New-Object byte[] 65536
+  while (($read = $stream.Read($buffer, 0, $buffer.Length)) -gt 0) {
+    if ($read -gt ($maxBytes - $memory.Length)) { throw 'PowerShell HTTP 响应超过读取上限' }
+    $memory.Write($buffer, 0, $read)
+  }
+  $contentType = $response.ContentType
+  if ([string]::IsNullOrWhiteSpace($contentType)) { $contentType = $null }
+  $envelope = [ordered]@{
+    body = [Convert]::ToBase64String($memory.ToArray())
+    content_type = $contentType
+  }
+  $json = ConvertTo-Json -InputObject $envelope -Compress
+  [Convert]::ToBase64String([System.Text.Encoding]::UTF8.GetBytes($json))
 } finally {
   if ($stream) { $stream.Dispose() }
+  if ($memory) { $memory.Dispose() }
   if ($response) { $response.Dispose() }
 }
 }"#;
@@ -129,6 +199,10 @@ try {
     let output = command
         .env("GP_HTTP_URL", url)
         .env("GP_HTTP_TIMEOUT_MS", timeout_ms.as_str())
+        .env(
+            "GP_HTTP_MAX_BYTES",
+            super::PUBLIC_HTTP_MAX_RESPONSE_BYTES.to_string(),
+        )
         .env("GP_HTTP_UA", user_agent)
         .env("GP_HTTP_REFERER", referer)
         .args([
@@ -154,14 +228,7 @@ try {
             truncate_for_note(detail, 240)
         ));
     }
-    let encoded = String::from_utf8_lossy(&output.stdout);
-    let encoded = encoded.trim();
-    if encoded.is_empty() {
-        return Err("PowerShell HTTP 返回空响应".to_string());
-    }
-    general_purpose::STANDARD
-        .decode(encoded)
-        .map_err(|error| format!("PowerShell HTTP 响应解码失败：{error}"))
+    decode_response_envelope(&output.stdout)
 }
 
 #[cfg(not(windows))]
@@ -172,4 +239,277 @@ pub(crate) fn powershell_http_get_bytes_with_headers(
     _referer: &str,
 ) -> Result<Vec<u8>, String> {
     Err("PowerShell HTTP fallback only runs on Windows".to_string())
+}
+
+#[cfg(not(windows))]
+pub(crate) fn powershell_http_get_response_with_headers(
+    _url: &str,
+    _timeout_secs: u64,
+    _user_agent: &str,
+    _referer: &str,
+) -> Result<PowerShellHttpResponse, String> {
+    Err("PowerShell HTTP fallback only runs on Windows".to_string())
+}
+
+#[cfg(windows)]
+fn decode_response_envelope(stdout: &[u8]) -> Result<PowerShellHttpResponse, String> {
+    let encoded = String::from_utf8_lossy(stdout);
+    let encoded = encoded.trim();
+    if encoded.is_empty() {
+        return Err("PowerShell HTTP 返回空响应".to_string());
+    }
+    let envelope_json = general_purpose::STANDARD
+        .decode(encoded)
+        .map_err(|error| format!("PowerShell HTTP 响应解码失败：{error}"))?;
+    let envelope: PowerShellResponseEnvelope = serde_json::from_slice(&envelope_json)
+        .map_err(|error| format!("PowerShell HTTP 响应元数据解码失败：{error}"))?;
+    let body = general_purpose::STANDARD
+        .decode(envelope.body)
+        .map_err(|error| format!("PowerShell HTTP 响应体解码失败：{error}"))?;
+    if body.is_empty() {
+        return Err("PowerShell HTTP 返回空响应".to_string());
+    }
+    Ok(PowerShellHttpResponse {
+        body,
+        content_type: envelope
+            .content_type
+            .filter(|content_type| !content_type.trim().is_empty()),
+    })
+}
+
+#[cfg(all(test, windows))]
+pub(super) mod response_limit_tests {
+    use super::*;
+    use std::{
+        collections::VecDeque,
+        io::{Read, Write},
+        net::TcpListener,
+        sync::{
+            atomic::{AtomicBool, Ordering},
+            Arc, Mutex,
+        },
+        thread::{self, JoinHandle},
+        time::{Duration, Instant},
+    };
+
+    const MAX_PENDING_CONNECTIONS: usize = 16;
+    const MAX_PENDING_HEADER_AGE: Duration = Duration::from_secs(2);
+
+    pub(in crate::network) struct ResponseServer {
+        pub(in crate::network) url: String,
+        pub(in crate::network) requests: Arc<Mutex<Vec<String>>>,
+        stop: Arc<AtomicBool>,
+        worker: Option<JoinHandle<()>>,
+    }
+
+    impl Drop for ResponseServer {
+        fn drop(&mut self) {
+            self.stop.store(true, Ordering::Release);
+            self.worker.take().unwrap().join().unwrap();
+        }
+    }
+
+    pub(in crate::network) fn serve(responses: Vec<Vec<u8>>) -> ResponseServer {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/fixture", listener.local_addr().unwrap());
+        listener.set_nonblocking(true).unwrap();
+        let stop = Arc::new(AtomicBool::new(false));
+        let requests = Arc::new(Mutex::new(Vec::new()));
+        let responses = Arc::new(Mutex::new(VecDeque::from(responses)));
+        let worker_stop = stop.clone();
+        let worker_requests = requests.clone();
+        let worker_responses = responses.clone();
+        let worker = thread::spawn(move || {
+            let deadline = Instant::now() + Duration::from_secs(15);
+            let mut pending = VecDeque::<(std::net::TcpStream, Vec<u8>, Instant)>::new();
+            let mut chunk = [0u8; 1024];
+
+            while !worker_stop.load(Ordering::Acquire)
+                && Instant::now() < deadline
+                && !worker_responses.lock().unwrap().is_empty()
+            {
+                while !worker_stop.load(Ordering::Acquire)
+                    && Instant::now() < deadline
+                    && pending.len() < MAX_PENDING_CONNECTIONS
+                {
+                    match listener.accept() {
+                        Ok((socket, _)) if pending.len() < MAX_PENDING_CONNECTIONS => {
+                            socket.set_nonblocking(true).unwrap();
+                            pending.push_back((socket, Vec::new(), Instant::now()));
+                        }
+                        Ok((_socket, _)) => break,
+                        Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => break,
+                        Err(error) => panic!("fixture accept failed: {error}"),
+                    }
+                }
+
+                let mut index = 0;
+                while index < pending.len() {
+                    let (socket, request, accepted_at) = &mut pending[index];
+                    let mut closed = false;
+                    while request.len() < 8192
+                        && !request.windows(4).any(|part| part == b"\r\n\r\n")
+                    {
+                        match socket.read(&mut chunk) {
+                            Ok(0) => {
+                                closed = true;
+                                break;
+                            }
+                            Ok(count) => request.extend_from_slice(&chunk[..count]),
+                            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                                break;
+                            }
+                            Err(_) => {
+                                closed = true;
+                                break;
+                            }
+                        }
+                    }
+
+                    let headers_complete = request.windows(4).any(|part| part == b"\r\n\r\n");
+                    let request_is_get = request.starts_with(b"GET ");
+                    let invalid_or_closed = closed
+                        || (headers_complete && !request_is_get)
+                        || (!headers_complete && accepted_at.elapsed() >= MAX_PENDING_HEADER_AGE)
+                        || (request.len() >= 8192 && !headers_complete);
+                    if invalid_or_closed {
+                        pending.remove(index);
+                    } else {
+                        index += 1;
+                    }
+                }
+
+                if let Some(ready_index) = pending.iter().position(|(_, request, _)| {
+                    request.starts_with(b"GET ")
+                        && request.windows(4).any(|part| part == b"\r\n\r\n")
+                }) {
+                    // Earlier incomplete sockets are discarded so they cannot block a complete GET.
+                    for _ in 0..ready_index {
+                        pending.pop_front();
+                    }
+                    let Some((mut socket, request, _accepted_at)) = pending.pop_front() else {
+                        continue;
+                    };
+                    let response = worker_responses.lock().unwrap().pop_front();
+                    let Some(response) = response else {
+                        break;
+                    };
+
+                    worker_requests
+                        .lock()
+                        .unwrap()
+                        .push(String::from_utf8_lossy(&request).into_owned());
+                    let write_timeout = deadline
+                        .saturating_duration_since(Instant::now())
+                        .min(Duration::from_secs(2));
+                    if write_timeout.is_zero() {
+                        break;
+                    }
+                    if socket.set_nonblocking(false).is_ok()
+                        && socket.set_write_timeout(Some(write_timeout)).is_ok()
+                    {
+                        let _ = socket.write_all(&response);
+                        let _ = socket.shutdown(std::net::Shutdown::Write);
+                    }
+                } else {
+                    thread::sleep(Duration::from_millis(1));
+                }
+            }
+
+            worker_stop.store(true, Ordering::Release);
+        });
+        ResponseServer {
+            url,
+            requests,
+            stop,
+            worker: Some(worker),
+        }
+    }
+
+    pub(in crate::network) fn declared_response(body: &[u8], extra_headers: &str) -> Vec<u8> {
+        let mut response = format!(
+            "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: {}\r\n{extra_headers}\r\n",
+            body.len()
+        )
+        .into_bytes();
+        response.extend_from_slice(body);
+        response
+    }
+
+    pub(in crate::network) fn chunked_response(size: usize) -> Vec<u8> {
+        let mut response =
+            b"HTTP/1.1 200 OK\r\nConnection: close\r\nTransfer-Encoding: chunked\r\n\r\n".to_vec();
+        let mut remaining = size;
+        while remaining > 0 {
+            let chunk = remaining.min(64 * 1024);
+            response.extend_from_slice(format!("{chunk:x}\r\n").as_bytes());
+            response.resize(response.len() + chunk, b'x');
+            response.extend_from_slice(b"\r\n");
+            remaining -= chunk;
+        }
+        response.extend_from_slice(b"0\r\n\r\n");
+        response
+    }
+
+    #[test]
+    fn powershell_rejects_empty_response_body() {
+        let server = serve(vec![declared_response(
+            b"",
+            "Content-Type: text/plain; charset=UTF-8\r\n",
+        )]);
+        let result = powershell_http_get_response_with_headers(&server.url, 8, "backend-audit", "");
+        assert!(
+            matches!(&result, Err(error) if error == "PowerShell HTTP 返回空响应"),
+            "expected the existing empty-response error, got {result:?}"
+        );
+    }
+
+    #[test]
+    fn powershell_rejects_oversized_declared_chunked_and_decompressed_responses() {
+        let oversized = vec![b'x'; 10 * 1024 * 1024 + 1];
+        let gzip = include_bytes!("../../fixtures/http-oversized.gzip");
+        let cases = [
+            ("declared", declared_response(&oversized, "")),
+            ("chunked", chunked_response(10 * 1024 * 1024 + 1)),
+            (
+                "gzip",
+                declared_response(gzip, "Content-Encoding: gzip\r\n"),
+            ),
+        ];
+        let mut accepted = Vec::new();
+        for (kind, response) in cases {
+            let server = serve(vec![response]);
+            let result = if kind == "declared" {
+                powershell_http_get_bytes(&server.url, 8)
+            } else {
+                powershell_http_get_bytes_with_headers(&server.url, 8, "backend-audit", "")
+            };
+            match result {
+                Ok(bytes) => accepted.push((kind, bytes.len())),
+                Err(error) => assert!(error.contains("上限"), "unexpected failure: {error}"),
+            }
+        }
+        assert!(
+            accepted.is_empty(),
+            "oversized responses accepted: {accepted:?}"
+        );
+    }
+
+    #[test]
+    fn powershell_accepts_the_exact_response_limit_and_preserves_headers() {
+        let body = vec![b'x'; 10 * 1024 * 1024];
+        let server = serve(vec![declared_response(&body, "")]);
+        let bytes = powershell_http_get_bytes_with_headers(
+            &server.url,
+            8,
+            "backend-audit",
+            "https://example.invalid/",
+        )
+        .unwrap();
+        assert_eq!(bytes, body);
+        let requests = server.requests.lock().unwrap();
+        let headers = requests[0].to_ascii_lowercase();
+        assert!(headers.contains("user-agent: backend-audit"));
+        assert!(headers.contains("referer: https://example.invalid/"));
+    }
 }

@@ -63,6 +63,7 @@ impl ResearchStore {
             .transaction()
             .map_err(|error| format!("failed to start embedding update: {error}"))?;
         let created_at = epoch_millis();
+        let mut stored = 0;
         for (item, vector) in items {
             if vector.len() != 512 {
                 return Err(format!(
@@ -74,12 +75,16 @@ impl ResearchStore {
             let vector = normalize_embedding(vector).map_err(|error| {
                 format!("embedding {} cannot be normalized: {error}", item.chunk_id)
             })?;
-            transaction
+            // Computation runs outside SQLite. A reused chunk ID is publishable
+            // only while both its body hash and exact embedding input still match.
+            stored += transaction
                 .execute(
                     "INSERT INTO embeddings (
                         chunk_id, model_id, dimensions, vector, normalized,
                         content_hash, created_at_epoch_ms
-                     ) VALUES (?1, ?2, ?3, ?4, 1, ?5, ?6)
+                     ) SELECT ?1, ?2, ?3, ?4, 1, ?5, ?6 FROM chunks c
+                     WHERE c.id=?1 AND c.content_hash=?5
+                       AND c.title || char(10) || c.content = ?7
                      ON CONFLICT(chunk_id) DO UPDATE SET
                         model_id=excluded.model_id, dimensions=excluded.dimensions,
                         vector=excluded.vector, normalized=excluded.normalized,
@@ -91,7 +96,8 @@ impl ResearchStore {
                         vector.len() as i64,
                         encode_f32_blob(&vector),
                         item.content_hash,
-                        created_at
+                        created_at,
+                        item.text
                     ],
                 )
                 .map_err(|error| format!("failed to store embedding: {error}"))?;
@@ -100,7 +106,7 @@ impl ResearchStore {
             .commit()
             .map_err(|error| format!("failed to commit embeddings: {error}"))?;
         invalidate_vector_cache(&self.path);
-        Ok(json!({"stored": items.len(), "model_id": model_id}))
+        Ok(json!({"stored": stored, "skipped": items.len() - stored, "model_id": model_id}))
     }
 }
 
@@ -140,18 +146,30 @@ impl ResearchStore {
                         .unwrap_or(true)
             })
             .filter_map(|row| {
-                cosine_similarity(query_vector, &row.vector)
-                    .map(|score| (row.chunk_id.clone(), score as f64))
+                cosine_similarity(query_vector, &row.vector).map(|score| (row, score as f64))
             })
             .collect::<Vec<_>>();
         scored.sort_by(|left, right| right.1.partial_cmp(&left.1).unwrap_or(Ordering::Equal));
-        scored.truncate(50);
-        scored
-            .into_iter()
-            .map(|(chunk_id, score)| {
-                load_candidate(connection, &chunk_id).map(|candidate| (candidate, score))
-            })
-            .collect()
+        let mut candidates = Vec::new();
+        for (row, score) in scored {
+            // An in-flight cache may predate a committed refresh. Scope and input
+            // identity must be checked on the same SQL row returned as evidence.
+            if let Some(candidate) = load_candidate(
+                connection,
+                &row.chunk_id,
+                &row.content_hash,
+                &row.title,
+                stock_code,
+                remote_safe_only,
+                as_of,
+            )? {
+                candidates.push((candidate, score));
+                if candidates.len() == 50 {
+                    break;
+                }
+            }
+        }
+        Ok(candidates)
     }
 }
 
@@ -165,6 +183,8 @@ pub(crate) struct EmbeddingWorkItem {
 #[derive(Clone)]
 struct CachedVector {
     chunk_id: String,
+    content_hash: String,
+    title: String,
     stock_codes: Vec<String>,
     vector: Vec<f32>,
     remote_export_allowed: bool,
@@ -217,10 +237,12 @@ fn load_vector_cache(
     let mut statement = connection
         .prepare(
             "SELECT e.chunk_id, c.stock_codes_json, e.vector, e.dimensions,
-                    d.remote_export_allowed, research_timestamp_utc(c.published_at)
+                    d.remote_export_allowed, research_timestamp_utc(c.published_at),
+                    c.content_hash, c.title
              FROM embeddings e JOIN chunks c ON c.id = e.chunk_id
              JOIN documents d ON d.id = c.document_id
-             WHERE json_extract(d.metadata_json, '$.news_cache_duplicate_of') IS NULL",
+             WHERE e.content_hash = c.content_hash
+               AND json_extract(d.metadata_json, '$.news_cache_duplicate_of') IS NULL",
         )
         .map_err(|error| format!("failed to prepare embedding cache: {error}"))?;
     let rows = statement
@@ -231,6 +253,8 @@ fn load_vector_cache(
             let dimensions: i64 = row.get(3)?;
             let remote_export_allowed: i64 = row.get(4)?;
             let published_at_utc: Option<String> = row.get(5)?;
+            let content_hash: String = row.get(6)?;
+            let title: String = row.get(7)?;
             Ok((
                 chunk_id,
                 stock_codes_json,
@@ -238,14 +262,24 @@ fn load_vector_cache(
                 dimensions,
                 remote_export_allowed,
                 published_at_utc,
+                content_hash,
+                title,
             ))
         })
         .map_err(|error| format!("failed to query embedding cache: {error}"))?
         .collect::<Result<Vec<_>, _>>()
         .map_err(|error| format!("failed to read embedding cache: {error}"))?;
     let mut decoded = Vec::with_capacity(rows.len());
-    for (chunk_id, stock_codes_json, blob, dimensions, remote_export_allowed, published_at_utc) in
-        rows
+    for (
+        chunk_id,
+        stock_codes_json,
+        blob,
+        dimensions,
+        remote_export_allowed,
+        published_at_utc,
+        content_hash,
+        title,
+    ) in rows
     {
         let vector = decode_f32_blob(&blob)?;
         if vector.len() != dimensions.max(0) as usize || vector.len() != 512 {
@@ -253,6 +287,8 @@ fn load_vector_cache(
         }
         decoded.push(CachedVector {
             chunk_id,
+            content_hash,
+            title,
             stock_codes: serde_json::from_str(&stock_codes_json).unwrap_or_default(),
             vector,
             remote_export_allowed: remote_export_allowed != 0,

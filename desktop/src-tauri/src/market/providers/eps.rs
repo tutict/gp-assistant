@@ -9,8 +9,9 @@ use crate::market_domain::financial::quarterly_eps_value;
 use crate::market_domain::financial::sort_dedup_quarterly_eps;
 use crate::market_domain::financial::COMPLETE_QUARTERLY_EPS_POINTS;
 use crate::network::http::build_tencent_http_client;
-use crate::network::http::decode_utf8_lossy;
+use crate::network::http::{decode_http_text, read_public_response_text};
 use crate::network::powershell::powershell_http_get_bytes;
+use crate::network::powershell::powershell_http_get_response;
 use crate::wire_values::parse_f64_str;
 use serde_json::Value;
 use std::time::Duration;
@@ -105,24 +106,24 @@ pub(crate) async fn fetch_ths_quarterly_eps(
     .map_err(|error| error.to_string())?;
     let url_text = url.to_string();
     let text = match client.get(url.clone()).send().await {
-        Ok(response) if response.status().is_success() => {
-            response.text().await.map_err(|error| error.to_string())?
-        }
+        Ok(response) if response.status().is_success() => read_public_response_text(response)
+            .await
+            .map_err(|error| error.to_string())?,
         Ok(response) => {
             let primary_error = format!("HTTP {}", response.status().as_u16());
-            let bytes = powershell_http_get_bytes(&url_text, FINANCIAL_REQUEST_TIMEOUT_SECS)
+            let response = powershell_http_get_response(&url_text, FINANCIAL_REQUEST_TIMEOUT_SECS)
                 .map_err(|fallback_error| {
                     format!("{primary_error}; PowerShell fallback: {fallback_error}")
                 })?;
-            decode_utf8_lossy(bytes)
+            decode_http_text(&response.body, response.content_type.as_deref())
         }
         Err(error) => {
             let primary_error = error.to_string();
-            let bytes = powershell_http_get_bytes(&url_text, FINANCIAL_REQUEST_TIMEOUT_SECS)
+            let response = powershell_http_get_response(&url_text, FINANCIAL_REQUEST_TIMEOUT_SECS)
                 .map_err(|fallback_error| {
                     format!("{primary_error}; PowerShell fallback: {fallback_error}")
                 })?;
-            decode_utf8_lossy(bytes)
+            decode_http_text(&response.body, response.content_type.as_deref())
         }
     };
     parse_ths_quarterly_eps_json(&text)
@@ -186,20 +187,18 @@ pub(crate) async fn fetch_sina_quarterly_eps(
         let url = format!(
             "{SINA_FINANCIAL_GUIDELINE_ENDPOINT}/stockid/{digits}/ctrl/{year}/displaytype/4.phtml"
         );
-        let bytes_result = match client.get(&url).send().await {
-            Ok(response) if response.status().is_success() => response
-                .bytes()
-                .await
-                .map(|bytes| bytes.to_vec())
-                .map_err(|error| error.to_string()),
+        let text_result = match client.get(&url).send().await {
+            Ok(response) if response.status().is_success() => {
+                read_sina_eps_response(response).await
+            }
             Ok(response) => Err(format!("HTTP {}", response.status().as_u16())),
             Err(error) => Err(error.to_string()),
         };
-        let bytes = match bytes_result {
-            Ok(bytes) => bytes,
+        let text = match text_result {
+            Ok(text) => text,
             Err(primary_error) => {
                 match powershell_http_get_bytes(&url, FINANCIAL_REQUEST_TIMEOUT_SECS) {
-                    Ok(bytes) => bytes,
+                    Ok(bytes) => encoding_rs::GBK.decode(&bytes).0.into_owned(),
                     Err(fallback_error) => {
                         errors.push(format!(
                             "{} 年 {}; PowerShell fallback: {}",
@@ -210,7 +209,6 @@ pub(crate) async fn fetch_sina_quarterly_eps(
                 }
             }
         };
-        let (text, _, _) = encoding_rs::GBK.decode(&bytes);
         points.extend(parse_sina_quarterly_eps_html(&text));
         points = sort_dedup_quarterly_eps(points);
         if points.len() >= COMPLETE_QUARTERLY_EPS_POINTS {
@@ -221,6 +219,11 @@ pub(crate) async fn fetch_sina_quarterly_eps(
         return Err(errors.join("；"));
     }
     Ok(points)
+}
+
+pub(crate) async fn read_sina_eps_response(response: reqwest::Response) -> Result<String, String> {
+    let bytes = crate::network::http::read_public_response_bytes(response).await?;
+    Ok(encoding_rs::GBK.decode(&bytes).0.into_owned())
 }
 
 pub(crate) fn parse_sina_quarterly_eps_html(text: &str) -> Vec<Value> {

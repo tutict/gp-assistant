@@ -7,14 +7,159 @@ use super::request::BacktestRequest;
 use super::selection::{adaptive_walk_forward_active_indices, point_in_time_universe};
 use super::simulation::simulate_walk_forward_portfolio_with_snapshots;
 use crate::adaptive_screen::{adaptive_screen_stocks_with_parameters, AdaptiveScreenRequest};
-use crate::data_source::StaticDataSource;
+use crate::data_source::{CoreDataSet, StaticDataSource};
 use crate::dates::parse_date;
-use crate::market_data::{HistoryBar, StockFactorSnapshot};
+use crate::market_data::{HistoryBar, StockFactorSnapshot, StockItem};
 use crate::scoring_parameters::fixed_scoring_parameters;
 use crate::screening::types::ScreenCriteria;
 use crate::tests::{adaptive_history, adaptive_stock, sample_data_set};
 use chrono::NaiveDate;
 use std::collections::{BTreeMap, HashMap};
+
+fn accounting_data(histories: &[(&str, &[(&str, f64)])]) -> CoreDataSet {
+    CoreDataSet {
+        stocks: histories
+            .iter()
+            .map(|(code, _)| StockItem {
+                code: (*code).to_string(),
+                price: 10.0,
+                ..StockItem::default()
+            })
+            .collect(),
+        histories: histories
+            .iter()
+            .map(|(code, prices)| {
+                let bars = prices
+                    .iter()
+                    .map(|(date, close)| HistoryBar {
+                        date: (*date).to_string(),
+                        close: *close,
+                        open: None,
+                        high: None,
+                        low: None,
+                        volume: None,
+                        capital: None,
+                    })
+                    .collect();
+                ((*code).to_string(), bars)
+            })
+            .collect(),
+        ..CoreDataSet::default()
+    }
+}
+
+fn accounting_request(stock_codes: &[&str], cost_bps: f64) -> BacktestRequest {
+    BacktestRequest {
+        source: "watchlist".to_string(),
+        strategy_mode: "candidate_snapshot".to_string(),
+        stock_codes: stock_codes.iter().map(|code| (*code).to_string()).collect(),
+        start_date: "20260101".to_string(),
+        end_date: "20260103".to_string(),
+        initial_cash: 1000.0,
+        transaction_cost_bps: cost_bps,
+        rebalance_frequency: "none".to_string(),
+        ..BacktestRequest::default()
+    }
+}
+
+#[test]
+fn buy_and_hold_benchmark_does_not_reweight_when_a_stock_starts_quoting() {
+    let data = accounting_data(&[
+        (
+            "000001.SZ",
+            &[("20260101", 10.0), ("20260102", 20.0), ("20260103", 20.0)],
+        ),
+        ("000002.SZ", &[("20260103", 10.0)]),
+    ]);
+    let result =
+        super::backtest_with_data(&data, &accounting_request(&["000001.SZ", "000002.SZ"], 0.0))
+            .expect("sparse candidate histories should remain usable");
+
+    let benchmark = result
+        .benchmark_curve
+        .iter()
+        .map(|point| point.equity)
+        .collect::<Vec<_>>();
+    assert_eq!(benchmark, vec![1000.0, 2000.0, 2000.0]);
+    assert_eq!(result.benchmark_symbols, vec!["000001.SZ"]);
+    assert_eq!(result.metrics.benchmark_max_drawdown, Some(0.0));
+    assert_eq!(result.metrics.excess_return, Some(0.0));
+}
+
+#[test]
+fn adaptive_benchmark_cannot_use_a_future_quote_to_value_an_earlier_session() {
+    for future_price in [20.0, 40.0] {
+        let mut data = accounting_data(&[
+            (
+                "000001.SZ",
+                &[("20260102", 20.0), ("20260103", 20.0), ("20260104", 20.0)],
+            ),
+            (
+                "000002.SZ",
+                &[
+                    ("20260101", 10.0),
+                    ("20260103", future_price),
+                    ("20260104", future_price),
+                ],
+            ),
+        ]);
+        for code in ["000001.SZ", "000002.SZ"] {
+            data.factor_snapshots.insert(
+                code.to_string(),
+                vec![StockFactorSnapshot {
+                    date: "20260104".to_string(),
+                    available_date: Some("20260104".to_string()),
+                    is_st: Some(false),
+                    is_listed: Some(true),
+                    is_tradable: Some(true),
+                    ..StockFactorSnapshot::default()
+                }],
+            );
+        }
+        let request = BacktestRequest {
+            source: "criteria".to_string(),
+            strategy_mode: "adaptive_swing_v1:range".to_string(),
+            start_date: "20260102".to_string(),
+            end_date: "20260104".to_string(),
+            ..accounting_request(&[], 0.0)
+        };
+        let result = super::backtest_with_data(&data, &request)
+            .expect("the public PIT path should accept complete future-listing snapshots");
+        let benchmark = result
+            .benchmark_curve
+            .iter()
+            .map(|point| point.equity)
+            .collect::<Vec<_>>();
+        assert_eq!(benchmark, vec![1000.0, 1000.0, 1000.0]);
+        assert_eq!(result.benchmark_symbols, vec!["000001.SZ"]);
+    }
+}
+
+#[test]
+fn backtest_drawdown_includes_the_initial_transaction_cost() {
+    let cases: &[(&[(&str, f64)], f64)] = &[
+        (&[("20260101", 10.0)], -0.01),
+        (
+            &[("20260101", 10.0), ("20260102", 10.0), ("20260103", 10.0)],
+            -0.01,
+        ),
+        (
+            &[("20260101", 10.0), ("20260102", 9.0), ("20260103", 9.0)],
+            -0.109,
+        ),
+    ];
+    for (prices, expected_drawdown) in cases {
+        let data = accounting_data(&[("000001.SZ", prices)]);
+        let result = super::backtest_with_data(&data, &accounting_request(&["000001.SZ"], 100.0))
+            .expect("cost-aware candidate backtest should run");
+        assert!((result.metrics.total_transaction_cost - 10.0).abs() < 1e-10);
+        let drawdown = result.metrics.max_drawdown.expect("drawdown should exist");
+        assert!(
+            (drawdown - expected_drawdown).abs() < 1e-10,
+            "expected {expected_drawdown}, got {drawdown}"
+        );
+    }
+}
 
 #[test]
 fn adaptive_rebalance_propagates_market_data_errors_instead_of_silently_clearing_positions() {

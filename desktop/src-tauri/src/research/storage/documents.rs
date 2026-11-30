@@ -875,6 +875,14 @@ fn refresh_unchanged_document_metadata(
         .map_err(|error| format!("failed to clear unchanged research FTS rows: {error}"))?;
     transaction
         .execute(
+            "DELETE FROM embeddings WHERE chunk_id IN (
+                SELECT id FROM chunks WHERE document_id = ?1 AND title <> ?2
+             )",
+            params![document_id, title],
+        )
+        .map_err(|error| format!("failed to invalidate changed embedding titles: {error}"))?;
+    transaction
+        .execute(
             "UPDATE chunks SET
                 title = ?2, page_number = ?3, stock_codes_json = ?4,
                 entities_json = ?5, relation_types_json = ?6, sentiment = ?7,

@@ -3,7 +3,7 @@ use crate::market::store::files::read_json_file;
 use crate::market_domain::codes::normalize_stock_code;
 use crate::market_domain::dates::epoch_millis;
 use crate::network::http::build_http_client_with_proxy;
-use crate::network::powershell::powershell_http_get_bytes_with_headers;
+use crate::network::powershell::powershell_http_get_response_with_headers;
 use futures::StreamExt;
 use scraper::{ElementRef, Html, Selector};
 use serde::Serialize;
@@ -1004,7 +1004,7 @@ async fn fetch_public_sources(
             parse_public_html_list(&body, url, &source_name, source_tier, max_items)
         };
         for item in parsed {
-            if item_epoch(&item) >= cutoff {
+            if published_item_epoch(&item).is_some_and(|published| published >= cutoff) {
                 items.push(classify_policy_item(item, watchlist));
             }
         }
@@ -1113,7 +1113,8 @@ fn parse_public_feed(body: &str, source_name: &str, source_tier: &str, limit: us
         let published_at = extract_tag_text(fragment, "pubdate")
             .or_else(|| extract_tag_text(fragment, "published"))
             .or_else(|| extract_tag_text(fragment, "updated"))
-            .map(|value| parse_news_time(&value));
+            .as_deref()
+            .and_then(parse_public_source_time);
         items.push(classify_policy_item(
             json!({
                 "title": title,
@@ -1171,22 +1172,24 @@ fn parse_public_html_list(
         if !url.starts_with("https://") {
             continue;
         }
-        let published_at = ["datetime", "data-time", "data-date"]
+        let timestamp_attribute = ["datetime", "data-time", "data-date"]
             .into_iter()
-            .find_map(|attribute| anchor.value().attr(attribute))
-            .map(parse_news_time)
-            .or_else(|| {
-                anchor
-                    .ancestors()
-                    .filter_map(ElementRef::wrap)
-                    .find_map(|element| {
-                        let context = clean_html(&element.text().collect::<Vec<_>>().join(" "));
-                        extract_sina_news_time(&context)
-                    })
-            });
-        if published_at.is_none() {
+            .find_map(|attribute| anchor.value().attr(attribute));
+        let published_at = match timestamp_attribute {
+            Some(value) => parse_public_source_time(value),
+            None => anchor
+                .ancestors()
+                .filter_map(ElementRef::wrap)
+                .find_map(|element| {
+                    let context = clean_html(&element.text().collect::<Vec<_>>().join(" "));
+                    extract_sina_news_time(&context)
+                })
+                .as_deref()
+                .and_then(parse_public_source_time),
+        };
+        let Some(published_at) = published_at else {
             continue;
-        }
+        };
         items.push(classify_policy_item(
             json!({
                 "title": title,
@@ -2465,6 +2468,8 @@ fn evidence_matches_codes(item: &Value, code_set: &HashSet<String>) -> bool {
 }
 
 fn news_evidence(item: &Value) -> Value {
+    let classified_event_type = classify_event_type(item);
+    let classified_event_confidence = event_confidence(item, classified_event_type);
     json!({
         "title": item.get("title").and_then(Value::as_str).unwrap_or(""),
         "summary": item.get("summary").and_then(Value::as_str),
@@ -2481,6 +2486,8 @@ fn news_evidence(item: &Value) -> Value {
         "scope_type": item.get("scope_type").and_then(Value::as_str),
         "scope_tags": string_array(item.get("scope_tags")),
         "sentiment": normalize_sentiment(item.get("sentiment").and_then(Value::as_str).unwrap_or("uncertain")),
+        "event_type": classified_event_type,
+        "event_confidence": classified_event_confidence,
     })
 }
 
@@ -2536,7 +2543,17 @@ fn build_findings(
         selected = dedupe_news_items(selected).into_iter().take(5).collect();
         let direction = direction(&selected);
         let has_community = evidence_has_community(&selected);
-        findings.push(json!({"target": format!("{stock_name}（{code}）"), "direction": direction, "confidence": confidence(&selected, &related), "impact_chain": impact_chain(code, stock_name, &related, stock_by_code, &selected), "evidence": selected, "pending_checks": pending_checks(&direction, has_community)}));
+        let (impact_chain, confidence) =
+            assess_impact(code, stock_name, &related, stock_by_code, &selected);
+        findings.push(json!({
+            "target": format!("{stock_name}（{code}）"),
+            "direction": direction,
+            "confidence": confidence,
+            "evidence_confidence": evidence_confidence(&selected),
+            "impact_chain": impact_chain,
+            "evidence": selected,
+            "pending_checks": pending_checks(&direction, has_community),
+        }));
     }
     findings
 }
@@ -2565,11 +2582,19 @@ fn build_stock_news_findings(
         .collect::<Vec<_>>();
         let direction = direction(&selected);
         let has_community = evidence_has_community(&selected);
+        let impact_chain = match strongest_impact_event(&selected) {
+            Some(event) => format!(
+                "{stock_name} 出现{}消息，实际影响待核查。",
+                event_label(event)
+            ),
+            None => format!("{stock_name} 的消息影响待核查，需补充可核验的事件证据。"),
+        };
         findings.push(json!({
-            "target": format!("{stock_name}\u{ff08}{code}\u{ff09}"),
+            "target": format!("{stock_name}（{code}）"),
             "direction": direction,
-            "confidence": confidence(&selected, &[]),
-            "impact_chain": format!("{}\u{4e2a}\u{80a1}\u{6d88}\u{606f}\u{672c}\u{5730}\u{5f52}\u{7c7b}\u{4e3a}{}\u{ff1b}\u{672c}\u{6b21}\u{4e0d}\u{8ba1}\u{7b97}\u{4e0a}\u{4e0b}\u{6e38}\u{4f20}\u{5bfc}\u{5f71}\u{54cd}\u{3002}", stock_name, direction),
+            "confidence": "低",
+            "evidence_confidence": evidence_confidence(&selected),
+            "impact_chain": impact_chain,
             "evidence": selected,
             "pending_checks": pending_checks(&direction, has_community),
         }));
@@ -2593,6 +2618,16 @@ async fn apply_llm_analysis(
             "plain_news".to_string(),
         );
     }
+    if !base_findings
+        .iter()
+        .any(|finding| finding_evidence(finding).iter().any(is_impact_evidence))
+    {
+        return (
+            base_findings.to_vec(),
+            vec!["当前证据不足，消息影响待核查。".to_string()],
+            "plain_news".to_string(),
+        );
+    }
     let Some(config) = resolve_llm_config(llm_value) else {
         return (
             base_findings.to_vec(),
@@ -2612,11 +2647,10 @@ async fn apply_llm_analysis(
     .await
     {
         Ok(llm_result) => {
-            let mut notes = vec![format!(
-                "已调用模型 {} 基于检索证据参与上下游影响判断。",
+            let notes = vec![format!(
+                "已用模型 {} 根据事件证据提出待核查问题。",
                 config.model
             )];
-            notes.extend(string_array(llm_result.get("notes")).into_iter().take(4));
             (
                 merge_llm_findings(base_findings, &llm_result),
                 notes,
@@ -3019,71 +3053,110 @@ fn news_llm_payload(
     findings: &[Value],
     market: &str,
 ) -> Value {
-    json!({"market": market, "scope_codes": scope_codes, "stocks": scope_codes.iter().filter_map(|code| { let stock = stock_by_code.get(code)?; Some(json!({"code": code, "name": stock.get("name").and_then(Value::as_str).unwrap_or(code), "industry": stock.get("industry").and_then(Value::as_str).unwrap_or("")})) }).collect::<Vec<_>>(), "relations": relations.iter().take(30).map(|relation| json!({"source_code": relation.get("source_code").and_then(Value::as_str).unwrap_or(""), "target_code": relation.get("target_code").and_then(Value::as_str).unwrap_or(""), "relation_type": relation.get("relation_type").and_then(Value::as_str).unwrap_or(""), "weight": relation_weight(relation), "description": relation.get("description").and_then(Value::as_str)})).collect::<Vec<_>>(), "evidence": evidence.iter().take(30).enumerate().map(|(index, item)| json!({"id": format!("E{}", index + 1), "title": item.get("title").and_then(Value::as_str).unwrap_or(""), "summary": item.get("summary").and_then(Value::as_str).unwrap_or(""), "source": item.get("source").and_then(Value::as_str).unwrap_or(""), "source_id": item.get("source_id").and_then(Value::as_str), "source_url": item.get("source_url").and_then(Value::as_str), "fetched_at_epoch_ms": item.get("fetched_at_epoch_ms").and_then(Value::as_u64), "source_tier": item.get("source_tier").and_then(Value::as_str).unwrap_or(SOURCE_TIER_NEWS), "published_at": item.get("published_at").and_then(Value::as_str), "stock_codes": string_array(item.get("stock_codes")), "relation_types": string_array(item.get("relation_types")), "sentiment": item.get("sentiment").and_then(Value::as_str).unwrap_or("uncertain")})).collect::<Vec<_>>(), "rule_findings": findings.iter().map(|finding| json!({"target": finding.get("target").and_then(Value::as_str).unwrap_or(""), "direction": finding.get("direction").and_then(Value::as_str).unwrap_or(""), "confidence": finding.get("confidence").and_then(Value::as_str).unwrap_or(""), "impact_chain": finding.get("impact_chain").and_then(Value::as_str).unwrap_or(""), "evidence_titles": finding.get("evidence").and_then(Value::as_array).into_iter().flatten().filter_map(|item| item.get("title").and_then(Value::as_str)).collect::<Vec<_>>(), "pending_checks": string_array(finding.get("pending_checks"))})).collect::<Vec<_>>()})
+    let stocks = scope_codes.iter().filter_map(|code| {
+        let stock = stock_by_code.get(code)?;
+        Some(json!({"code": code, "name": stock.get("name").and_then(Value::as_str).unwrap_or(code),
+            "industry": stock.get("industry").and_then(Value::as_str).unwrap_or("")}))
+    }).collect::<Vec<_>>();
+    let relations = relations.iter().take(30).map(|relation| json!({
+        "source_code": relation_code(relation, "source_code").unwrap_or(""),
+        "target_code": relation_code(relation, "target_code").unwrap_or(""),
+        "relation_type": relation.get("relation_type").and_then(Value::as_str).unwrap_or(""),
+        "weight": relation_weight(relation),
+        "description": relation.get("description").and_then(Value::as_str),
+    })).collect::<Vec<_>>();
+    let evidence = evidence.iter().filter(|item| is_impact_evidence(item)).take(30).enumerate()
+        .map(|(index, item)| json!({
+            "id": format!("E{}", index + 1),
+            "title": item.get("title").and_then(Value::as_str).unwrap_or(""),
+            "summary": item.get("summary").and_then(Value::as_str).unwrap_or(""),
+            "source": item.get("source").and_then(Value::as_str).unwrap_or(""),
+            "source_id": item.get("source_id").and_then(Value::as_str),
+            "source_url": item.get("source_url").and_then(Value::as_str),
+            "fetched_at_epoch_ms": item.get("fetched_at_epoch_ms").and_then(Value::as_u64),
+            "source_tier": item.get("source_tier").and_then(Value::as_str).unwrap_or(SOURCE_TIER_NEWS),
+            "published_at": item.get("published_at").and_then(Value::as_str),
+            "stock_codes": string_array(item.get("stock_codes")),
+            "relation_types": string_array(item.get("relation_types")),
+            "sentiment": item.get("sentiment").and_then(Value::as_str).unwrap_or("uncertain"),
+        })).collect::<Vec<_>>();
+    let rule_findings = findings
+        .iter()
+        .map(|finding| {
+            let evidence_titles = finding_evidence(finding)
+                .iter()
+                .filter(|item| is_impact_evidence(item))
+                .filter_map(|item| item["title"].as_str())
+                .collect::<Vec<_>>();
+            json!({
+                "target": finding["target"].as_str().unwrap_or(""),
+                "direction": finding["direction"].as_str().unwrap_or(""),
+                "confidence": finding["confidence"].as_str().unwrap_or(""),
+                "impact_chain": finding["impact_chain"].as_str().unwrap_or(""),
+                "evidence_titles": evidence_titles,
+                "pending_checks": string_array(finding.get("pending_checks")),
+            })
+        })
+        .collect::<Vec<_>>();
+    json!({"market": market, "scope_codes": scope_codes, "stocks": stocks,
+        "relations": relations, "evidence": evidence, "rule_findings": rule_findings})
 }
 
 fn news_llm_system_prompt(market: &str) -> &'static str {
     if market == "hk" {
-        "你是港股消息RAG分析器，只能基于用户提供的港股证券和已检索证据判断。证券代码必须保持 .HK 市场后缀；不要把港股映射到A股，也不要编造公告、客户、供应商、订单或新闻；不要给交易建议。community证据只能作为情绪、传闻或待核查线索，不能单独支撑确定性利好/利空。输出严格JSON：{\"findings\":[{\"target\":\"与输入target一致\",\"direction\":\"利好|利空|中性|不确定\",\"confidence\":\"低|中|高\",\"impact_chain\":\"一句中文解释\",\"pending_checks\":[\"待核查项\"]}],\"notes\":[\"简短说明\"]}。"
+        "根据提供的港股事件证据提出待核查问题。仅输出待核查问题，不判断方向、置信度、影响链或事实结论。保持 .HK 代码，返回 JSON：{\"findings\":[{\"target\":\"与 rule_findings 中的 target 一致\",\"pending_checks\":[\"待核查问题\"]}]}。"
     } else {
-        "你是A股上下游消息RAG分析器，只能基于用户提供的关系边和证据判断。不要编造公告、客户、供应商、订单或新闻；不要给交易建议。community证据只能作为情绪、传闻或待核查线索，不能单独支撑确定性利好/利空。输出严格JSON：{\"findings\":[{\"target\":\"与输入target一致\",\"direction\":\"利好|利空|中性|不确定\",\"confidence\":\"低|中|高\",\"impact_chain\":\"一句中文解释\",\"pending_checks\":[\"待核查项\"]}],\"notes\":[\"简短说明\"]}。"
+        "根据提供的 A 股事件证据和关系边提出待核查问题。仅输出待核查问题，不判断方向、置信度、影响链或事实结论。保持证券代码，返回 JSON：{\"findings\":[{\"target\":\"与 rule_findings 中的 target 一致\",\"pending_checks\":[\"待核查问题\"]}]}。"
     }
 }
 
 fn merge_llm_findings(base_findings: &[Value], llm_result: &Value) -> Vec<Value> {
-    let rows = llm_result
-        .get("findings")
-        .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default();
+    let rows = llm_result["findings"]
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or(&[]);
     base_findings
         .iter()
         .map(|finding| {
-            let Some(row) = matching_llm_finding(finding, &rows) else {
+            if !finding_evidence(finding).iter().any(is_impact_evidence) {
+                return finding.clone();
+            }
+            let Some(row) = matching_llm_finding(finding, rows) else {
                 return finding.clone();
             };
-            let mut merged = finding.as_object().cloned().unwrap_or_default();
-            if let Some(direction) =
-                normalize_direction(row.get("direction").and_then(Value::as_str).unwrap_or(""))
-            {
-                merged.insert("direction".to_string(), json!(direction));
+            let mut merged = finding.clone();
+            let mut pending = string_array(finding.get("pending_checks"));
+            for check in string_array(row.get("pending_checks")) {
+                if pending.len() >= 5 {
+                    break;
+                }
+                let check = limit_chars(check.trim(), 160);
+                if !check.is_empty() && !pending.contains(&check) {
+                    pending.push(check);
+                }
             }
-            if let Some(confidence) =
-                normalize_confidence(row.get("confidence").and_then(Value::as_str).unwrap_or(""))
-            {
-                merged.insert("confidence".to_string(), json!(confidence));
-            }
-            if let Some(impact_chain) = row
-                .get("impact_chain")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|value| !value.is_empty())
-            {
-                merged.insert(
-                    "impact_chain".to_string(),
-                    json!(limit_chars(impact_chain, 420)),
-                );
-            }
-            let pending = string_array(row.get("pending_checks"));
             if !pending.is_empty() {
-                merged.insert(
-                    "pending_checks".to_string(),
-                    json!(pending.into_iter().take(5).collect::<Vec<_>>()),
-                );
+                merged["pending_checks"] = json!(pending);
             }
-            Value::Object(merged)
+            merged
         })
         .collect()
 }
 
 fn matching_llm_finding<'a>(finding: &Value, rows: &'a [Value]) -> Option<&'a Value> {
     let target = finding.get("target").and_then(Value::as_str).unwrap_or("");
-    let code = extract_stock_code(target).unwrap_or_default();
+    let code = finding_target_code(target);
     rows.iter().find(|row| {
-        let row_target = row.get("target").and_then(Value::as_str).unwrap_or("");
-        (!row_target.is_empty()
-            && (row_target == target || row_target.contains(target) || target.contains(row_target)))
-            || (!code.is_empty() && row_target.contains(&code))
+        let row_target = row
+            .get("target")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim();
+        !row_target.is_empty()
+            && (row_target == target
+                || code
+                    .as_deref()
+                    .is_some_and(|code| row_target.eq_ignore_ascii_case(code)))
     })
 }
 
@@ -3168,18 +3241,22 @@ fn news_key(item: &Value) -> String {
         .collect()
 }
 fn direction(evidence: &[Value]) -> String {
-    let positives = evidence
+    let strongest_rank = evidence
         .iter()
-        .filter(|item| item.get("sentiment").and_then(Value::as_str) == Some("positive"))
-        .count();
-    let negatives = evidence
-        .iter()
-        .filter(|item| item.get("sentiment").and_then(Value::as_str) == Some("negative"))
-        .count();
-    let mixed = evidence
-        .iter()
-        .filter(|item| item.get("sentiment").and_then(Value::as_str) == Some("mixed"))
-        .count();
+        .filter(|item| is_direction_evidence(item))
+        .map(event_confidence_rank)
+        .max();
+    let (mut positives, mut negatives, mut mixed) = (0, 0, 0);
+    for item in evidence.iter().filter(|item| {
+        is_direction_evidence(item) && Some(event_confidence_rank(item)) == strongest_rank
+    }) {
+        match item["sentiment"].as_str() {
+            Some("positive") => positives += 1,
+            Some("negative") => negatives += 1,
+            Some("mixed") => mixed += 1,
+            _ => {}
+        }
+    }
     if positives > negatives && positives >= mixed {
         "利好".to_string()
     } else if negatives > positives {
@@ -3190,61 +3267,372 @@ fn direction(evidence: &[Value]) -> String {
         "不确定".to_string()
     }
 }
-fn confidence(evidence: &[Value], relations: &[Value]) -> &'static str {
-    if evidence.is_empty() || relations.is_empty() {
+
+fn classify_event_type(item: &Value) -> &'static str {
+    let text = format!(
+        "{} {}",
+        item.get("title").and_then(Value::as_str).unwrap_or(""),
+        item.get("summary").and_then(Value::as_str).unwrap_or("")
+    )
+    .to_lowercase();
+
+    if contains_event_terms(
+        &text,
+        &[
+            "诉讼",
+            "起诉",
+            "被诉",
+            "调查",
+            "立案",
+            "事故",
+            "爆炸",
+            "火灾",
+            "召回",
+            "债务违约",
+            "合同违约",
+            "发生违约",
+            "违约",
+            "风险事件",
+            "风险暴露",
+            "停牌",
+            "risk incident",
+            "lawsuit",
+            "investigation",
+            "accident",
+            "debt default",
+            "recall",
+        ],
+    ) {
+        return "risk_incident";
+    }
+    if contains_event_terms(
+        &text,
+        &[
+            "政策",
+            "监管",
+            "审批",
+            "获批",
+            "制裁",
+            "处罚",
+            "罚款",
+            "违规",
+            "监管处罚",
+            "监管罚款",
+            "监管问询",
+            "监管警示",
+            "风险警示",
+            "许可",
+            "牌照",
+            "法规",
+            "条例",
+            "指引",
+            "合规",
+            "国务院",
+            "证监会",
+            "发改委",
+            "财政部",
+            "央行",
+            "policy",
+            "regulation",
+            "sanction",
+            "sanctions",
+            "penalty",
+            "approval",
+            "license",
+        ],
+    ) {
+        return "policy_regulation";
+    }
+    if contains_event_terms(
+        &text,
+        &[
+            "订单",
+            "合同",
+            "合约",
+            "中标",
+            "签约",
+            "签订",
+            "客户验收",
+            "验收",
+            "交付",
+            "采购",
+            "合作协议",
+            "customer order",
+            "contract",
+            "tender",
+            "bid",
+            "delivery",
+            "acceptance",
+        ],
+    ) {
+        return "order_contract";
+    }
+    if contains_event_terms(
+        &text,
+        &[
+            "产能",
+            "扩产",
+            "投产",
+            "复产",
+            "减产",
+            "停产",
+            "生产",
+            "库存",
+            "产量",
+            "产线",
+            "开工",
+            "产能利用率",
+            "capacity",
+            "production",
+            "inventory",
+            "output",
+        ],
+    ) {
+        return "capacity_production";
+    }
+    if contains_event_terms(
+        &text,
+        &[
+            "财报",
+            "财务报表",
+            "业绩",
+            "营收",
+            "收入",
+            "利润",
+            "净利",
+            "净利润",
+            "现金流",
+            "毛利",
+            "亏损",
+            "盈利",
+            "审计",
+            "业绩预告",
+            "业绩快报",
+            "revenue",
+            "profit",
+            "earnings",
+            "cash flow",
+            "financial results",
+        ],
+    ) {
+        return "financial_performance";
+    }
+    if contains_event_terms(
+        &text,
+        &[
+            "增持",
+            "减持",
+            "回购",
+            "分红",
+            "股息",
+            "并购",
+            "收购",
+            "重组",
+            "定增",
+            "配股",
+            "发行股票",
+            "发行股份",
+            "发行债券",
+            "首次公开发行",
+            "拟上市",
+            "申请上市",
+            "挂牌上市",
+            "正式上市",
+            "股权转让",
+            "buyback",
+            "dividend",
+            "merger",
+            "acquisition",
+            "ipo",
+            "stake purchase",
+        ],
+    ) {
+        return "corporate_action";
+    }
+    if contains_event_terms(
+        &text,
+        &[
+            "看多",
+            "看空",
+            "市场情绪",
+            "传闻",
+            "热议",
+            "涨停",
+            "跌停",
+            "股价上涨",
+            "股价下跌",
+            "指数上涨",
+            "指数下跌",
+            "涨幅",
+            "跌幅",
+            "资金流",
+            "人气",
+            "bullish",
+            "bearish",
+            "sentiment",
+            "rumor",
+            "share price",
+            "stock price",
+        ],
+    ) {
+        return "market_sentiment";
+    }
+    "unknown"
+}
+
+fn event_confidence(item: &Value, event_type: &str) -> &'static str {
+    if event_type == "unknown" {
         return "低";
     }
-    let verified = evidence
-        .iter()
-        .filter(|item| {
-            item.get("source_tier").and_then(Value::as_str) != Some(SOURCE_TIER_COMMUNITY)
-        })
-        .count();
-    let max_weight = relations.iter().map(relation_weight).fold(0.0, f64::max);
-    if verified >= 3 && max_weight >= 0.6 {
-        "中"
-    } else {
-        "低"
+    match normalize_public_source_tier(
+        item.get("source_tier")
+            .and_then(Value::as_str)
+            .unwrap_or(SOURCE_TIER_NEWS),
+    )
+    .as_str()
+    {
+        SOURCE_TIER_POLICY_OFFICIAL | "filing" | "financial_snapshot" => "高",
+        SOURCE_TIER_NEWS_MEDIA => "中",
+        _ => "低",
     }
 }
-fn impact_chain(
+
+fn evidence_event_type(item: &Value) -> &str {
+    item["event_type"]
+        .as_str()
+        .unwrap_or_else(|| classify_event_type(item))
+}
+
+fn is_impact_evidence(item: &Value) -> bool {
+    !is_community_evidence(item)
+        && matches!(
+            evidence_event_type(item),
+            "order_contract"
+                | "capacity_production"
+                | "financial_performance"
+                | "policy_regulation"
+                | "risk_incident"
+                | "corporate_action"
+        )
+}
+
+fn is_direction_evidence(item: &Value) -> bool {
+    !is_community_evidence(item) && evidence_event_type(item) != "unknown"
+}
+
+fn finding_evidence(finding: &Value) -> &[Value] {
+    finding["evidence"]
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or(&[])
+}
+
+fn event_label(event: &str) -> &str {
+    match event {
+        "order_contract" => "订单或合同",
+        "capacity_production" => "产能或生产",
+        "financial_performance" => "财务或业绩",
+        "policy_regulation" => "政策或监管",
+        "risk_incident" => "风险事件",
+        "corporate_action" => "公司行动",
+        _ => "事件",
+    }
+}
+
+fn strongest_impact_event(evidence: &[Value]) -> Option<&str> {
+    evidence
+        .iter()
+        .filter(|item| is_impact_evidence(item))
+        .max_by_key(|item| event_confidence_rank(item))
+        .map(evidence_event_type)
+}
+
+fn event_confidence_rank(item: &Value) -> u8 {
+    match event_confidence(item, evidence_event_type(item)) {
+        "高" => 3,
+        "中" => 2,
+        _ => 1,
+    }
+}
+
+fn evidence_confidence(evidence: &[Value]) -> &'static str {
+    match evidence.iter().map(event_confidence_rank).max() {
+        Some(3) => "高",
+        Some(2) => "中",
+        _ => "低",
+    }
+}
+
+fn assess_impact(
     code: &str,
     stock_name: &str,
     relations: &[Value],
     stock_by_code: &HashMap<String, Value>,
     evidence: &[Value],
-) -> String {
+) -> (String, &'static str) {
+    if !evidence.iter().any(is_impact_evidence) {
+        return (
+            format!("{stock_name} 的消息影响待核查，需补充可核验的事件证据。"),
+            "低",
+        );
+    }
     if relations.is_empty() {
-        return format!("{stock_name} 暂无已建模上下游关系，不能从消息推出产业链影响。");
+        return (
+            format!("{stock_name} 暂无已建模上下游关系，不能从消息推出产业链影响。"),
+            "低",
+        );
     }
     let strongest = relations
         .iter()
-        .max_by(|left, right| relation_weight(left).total_cmp(&relation_weight(right)))
-        .unwrap();
-    let source = strongest
-        .get("source_code")
-        .and_then(Value::as_str)
-        .unwrap_or("");
-    let target = strongest
-        .get("target_code")
-        .and_then(Value::as_str)
-        .unwrap_or("");
-    let other_code = if source == code { target } else { source };
+        .filter_map(|relation| {
+            let neighbor = relation_neighbor(relation, code)?;
+            let event = evidence
+                .iter()
+                .filter(|item| is_impact_evidence(item) && evidence_has_code(item, neighbor))
+                .max_by_key(|item| event_confidence_rank(item))?;
+            Some((relation, neighbor, event))
+        })
+        .max_by(
+            |(left_relation, _, left_event), (right_relation, _, right_event)| {
+                event_confidence_rank(left_event)
+                    .cmp(&event_confidence_rank(right_event))
+                    .then_with(|| {
+                        relation_weight(left_relation).total_cmp(&relation_weight(right_relation))
+                    })
+            },
+        );
+    let Some((relation, other_code, event)) = strongest else {
+        return (
+            format!("{stock_name} 的关联公司缺少可核验事件，产业链传导待核查。"),
+            "低",
+        );
+    };
+    let corroborating = evidence.iter().filter(|item| {
+        is_impact_evidence(item)
+            && evidence_has_code(item, other_code)
+            && event_confidence_rank(item) >= 2
+    });
+    let confidence = if relation_weight(relation) >= 0.6 && corroborating.take(3).count() == 3 {
+        "中"
+    } else {
+        "低"
+    };
     let other_name = stock_by_code
         .get(other_code)
         .and_then(|stock| stock.get("name"))
         .and_then(Value::as_str)
         .unwrap_or(other_code);
-    format!(
-        "{other_name} -> {} -> {stock_name}；当前消息影响判断为{}。",
+    let chain = format!(
+        "{other_name} 出现{}消息，与{stock_name}存在{}关系，实际传导待核查。",
+        event_label(evidence_event_type(event)),
         relation_type_label(
-            strongest
+            relation
                 .get("relation_type")
                 .and_then(Value::as_str)
                 .unwrap_or("")
         ),
-        direction(evidence)
-    )
+    );
+    (chain, confidence)
 }
 fn pending_checks(direction: &str, has_community: bool) -> Vec<String> {
     let mut checks = vec![
@@ -3308,23 +3696,6 @@ fn normalize_sentiment(value: &str) -> &'static str {
         _ => "uncertain",
     }
 }
-fn normalize_direction(value: &str) -> Option<&'static str> {
-    match value.trim().to_lowercase().as_str() {
-        "positive" | "bullish" | "利好" => Some("利好"),
-        "negative" | "bearish" | "利空" => Some("利空"),
-        "neutral" | "中性" => Some("中性"),
-        "uncertain" | "unknown" | "不确定" => Some("不确定"),
-        _ => None,
-    }
-}
-fn normalize_confidence(value: &str) -> Option<&'static str> {
-    match value.trim().to_lowercase().as_str() {
-        "high" | "高" => Some("高"),
-        "medium" | "mid" | "中" => Some("中"),
-        "low" | "低" => Some("低"),
-        _ => None,
-    }
-}
 fn relation_type_label(value: &str) -> &str {
     match value {
         "supply_chain" => "供应链",
@@ -3343,6 +3714,17 @@ fn relation_weight(relation: &Value) -> f64 {
 fn relation_code<'a>(relation: &'a Value, key: &str) -> Option<&'a str> {
     relation.get(key).and_then(Value::as_str)
 }
+fn relation_neighbor<'a>(relation: &'a Value, code: &str) -> Option<&'a str> {
+    let source = relation_code(relation, "source_code")?;
+    let target = relation_code(relation, "target_code")?;
+    if source == code && target != code {
+        Some(target)
+    } else if target == code && source != code {
+        Some(source)
+    } else {
+        None
+    }
+}
 fn evidence_has_code(item: &Value, code: &str) -> bool {
     item.get("stock_codes")
         .and_then(Value::as_array)
@@ -3352,9 +3734,14 @@ fn evidence_has_code(item: &Value, code: &str) -> bool {
         .any(|item_code| normalize_stock_code(item_code).as_deref() == Some(code))
 }
 fn evidence_has_community(items: &[Value]) -> bool {
-    items
-        .iter()
-        .any(|item| item.get("source_tier").and_then(Value::as_str) == Some(SOURCE_TIER_COMMUNITY))
+    items.iter().any(is_community_evidence)
+}
+fn is_community_evidence(item: &Value) -> bool {
+    item["source_tier"].as_str().is_some_and(|tier| {
+        [SOURCE_TIER_COMMUNITY, "social"]
+            .iter()
+            .any(|label| tier.trim().eq_ignore_ascii_case(label))
+    })
 }
 fn item_epoch(item: &Value) -> u128 {
     item.get("published_at_epoch_ms")
@@ -3371,6 +3758,16 @@ fn item_epoch(item: &Value) -> u128 {
                 .map(u128::from)
         })
         .unwrap_or_default()
+}
+fn published_item_epoch(item: &Value) -> Option<u128> {
+    item.get("published_at_epoch_ms")
+        .and_then(Value::as_u64)
+        .map(u128::from)
+        .or_else(|| {
+            item.get("published_at")
+                .and_then(Value::as_str)
+                .and_then(parse_published_time_epoch_millis)
+        })
 }
 fn cutoff_epoch_millis(days: i64) -> u128 {
     epoch_millis().saturating_sub(days.max(1) as u128 * 24 * 60 * 60 * 1_000)
@@ -3397,6 +3794,91 @@ fn parse_time_epoch_millis(value: &str) -> Option<u128> {
         .get(6..8)
         .and_then(|value| value.parse::<u32>().ok())
         .unwrap_or(0);
+    let days = days_from_civil(year, month, day)?;
+    let seconds =
+        days as i128 * 86_400 + hour as i128 * 3_600 + minute as i128 * 60 + second as i128;
+    if seconds < 0 {
+        None
+    } else {
+        Some(seconds as u128 * 1_000)
+    }
+}
+fn parse_public_source_time(value: &str) -> Option<String> {
+    let trimmed = value.trim();
+    let normalized =
+        if trimmed.as_bytes().get(4) == Some(&b'/') && trimmed.as_bytes().get(7) == Some(&b'/') {
+            trimmed.replace('/', "-")
+        } else {
+            trimmed.to_string()
+        };
+    parse_published_time_epoch_millis(&normalized)?;
+    let published_at = if trimmed.len() == 10 && trimmed.as_bytes().get(4) == Some(&b'-') {
+        format!("{normalized} 00:00:00")
+    } else {
+        normalized
+    };
+    Some(published_at)
+}
+fn parse_published_time_epoch_millis(value: &str) -> Option<u128> {
+    let trimmed = value.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if let Ok(parsed) = chrono::DateTime::parse_from_rfc2822(trimmed) {
+        let timestamp_millis = parsed.timestamp_millis();
+        if timestamp_millis >= 0 {
+            return Some(timestamp_millis as u128);
+        }
+    }
+    if let Ok(parsed) = chrono::DateTime::parse_from_rfc3339(trimmed) {
+        let timestamp_millis = parsed.timestamp_millis();
+        if timestamp_millis >= 0 {
+            return Some(timestamp_millis as u128);
+        }
+    }
+    for format in ["%Y-%m-%d %H:%M:%S%:z", "%Y-%m-%d %H:%M:%S%.f%:z"] {
+        if let Ok(parsed) = chrono::DateTime::parse_from_str(trimmed, format) {
+            let timestamp_millis = parsed.timestamp_millis();
+            if timestamp_millis >= 0 {
+                return Some(timestamp_millis as u128);
+            }
+        }
+    }
+    if trimmed.len() == 10 {
+        return parse_strict_iso_published_time(trimmed, "00:00:00");
+    }
+    if trimmed.len() == 19 && trimmed.as_bytes().get(10) == Some(&b' ') {
+        return parse_strict_iso_published_time(trimmed.get(0..10)?, trimmed.get(11..19)?);
+    }
+    None
+}
+fn parse_strict_iso_published_time(date_part: &str, time: &str) -> Option<u128> {
+    if date_part.len() != 10
+        || time.len() != 8
+        || date_part.as_bytes().get(4) != Some(&b'-')
+        || date_part.as_bytes().get(7) != Some(&b'-')
+        || time.as_bytes().get(2) != Some(&b':')
+        || time.as_bytes().get(5) != Some(&b':')
+    {
+        return None;
+    }
+    let year = date_part.get(0..4)?.parse::<i32>().ok()?;
+    let month = date_part.get(5..7)?.parse::<u32>().ok()?;
+    let day = date_part.get(8..10)?.parse::<u32>().ok()?;
+    let hour = time.get(0..2)?.parse::<u32>().ok()?;
+    let minute = time.get(3..5)?.parse::<u32>().ok()?;
+    let second = time.get(6..8)?.parse::<u32>().ok()?;
+    let leap_year = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
+    let days_in_month = match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 if leap_year => 29,
+        2 => 28,
+        _ => return None,
+    };
+    if day == 0 || day > days_in_month || hour > 23 || minute > 59 || second > 59 {
+        return None;
+    }
     let days = days_from_civil(year, month, day)?;
     let seconds =
         days as i128 * 86_400 + hour as i128 * 3_600 + minute as i128 * 60 + second as i128;
@@ -3495,6 +3977,11 @@ where
     if !response.status().is_success() {
         return Err(format!("GET {url} HTTP {}", response.status()));
     }
+    let content_type = response
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .map(str::to_owned);
     let mut bytes = Vec::new();
     let mut body = response.bytes_stream();
     while let Some(chunk) = body.next().await {
@@ -3504,7 +3991,7 @@ where
         }
         bytes.extend_from_slice(&chunk);
     }
-    Ok(decode_http_text(&bytes))
+    Ok(decode_news_http_text(&bytes, content_type.as_deref()))
 }
 
 async fn http_get_text_with_headers_timeout(
@@ -3514,8 +4001,13 @@ async fn http_get_text_with_headers_timeout(
     timeout_secs: u64,
 ) -> Result<String, String> {
     let user_agent = "Mozilla/5.0 GuXuanYou/0.3 news-rag";
-    match powershell_http_get_bytes_with_headers(url, timeout_secs, user_agent, referer) {
-        Ok(bytes) => return Ok(decode_http_text(&bytes)),
+    match powershell_http_get_response_with_headers(url, timeout_secs, user_agent, referer) {
+        Ok(response) => {
+            return Ok(decode_news_http_text(
+                &response.body,
+                response.content_type.as_deref(),
+            ));
+        }
         Err(powershell_error) => {
             let mut request = client.get(url).header("User-Agent", user_agent);
             if !referer.trim().is_empty() {
@@ -3534,15 +4026,34 @@ async fn http_get_text_with_headers_timeout(
                     response.status()
                 ));
             }
-            let bytes = response
-                .bytes()
+            let content_type = response
+                .headers()
+                .get(reqwest::header::CONTENT_TYPE)
+                .and_then(|value| value.to_str().ok())
+                .map(str::to_owned);
+            let bytes = crate::network::http::read_public_response_bytes(response)
                 .await
                 .map_err(|error| format!("GET {url} body read failed: {error}"))?;
-            Ok(decode_http_text(&bytes))
+            Ok(decode_news_http_text(&bytes, content_type.as_deref()))
         }
     }
 }
 fn decode_http_text(bytes: &[u8]) -> String {
+    decode_news_http_text(bytes, None)
+}
+
+fn decode_news_http_text(bytes: &[u8], content_type: Option<&str>) -> String {
+    let has_declared_charset = content_type.is_some_and(|content_type| {
+        content_type.split(';').any(|parameter| {
+            parameter.split_once('=').is_some_and(|(name, value)| {
+                name.trim().eq_ignore_ascii_case("charset") && !value.trim().is_empty()
+            })
+        })
+    });
+    if has_declared_charset {
+        return crate::network::http::decode_http_text(bytes, content_type);
+    }
+
     let (utf8, _, had_errors) = encoding_rs::UTF_8.decode(bytes);
     if had_errors {
         let (gbk, _, _) = encoding_rs::GBK.decode(bytes);
@@ -3833,6 +4344,23 @@ fn string_array(value: Option<&Value>) -> Vec<String> {
 fn contains_any(text: &str, words: &[&str]) -> bool {
     words.iter().any(|word| text.contains(word))
 }
+fn contains_event_terms(text: &str, terms: &[&str]) -> bool {
+    terms.iter().any(|term| {
+        if !term.is_ascii() {
+            return text.contains(term);
+        }
+        text.match_indices(term).any(|(start, matched)| {
+            let before = text[..start].chars().next_back();
+            let after = text[start + matched.len()..].chars().next();
+            !before.is_some_and(is_ascii_word_character)
+                && !after.is_some_and(is_ascii_word_character)
+        })
+    })
+}
+
+fn is_ascii_word_character(character: char) -> bool {
+    character.is_ascii_alphanumeric() || character == '_'
+}
 fn code_digits(code: &str) -> Option<String> {
     if code.ends_with(".HK") {
         let digits = code
@@ -3868,13 +4396,12 @@ fn code_from_guba_url(url: &str) -> Option<String> {
     }
     None
 }
-fn extract_stock_code(text: &str) -> Option<String> {
-    for token in text.split(|ch: char| !(ch.is_ascii_alphanumeric() || ch == '.')) {
-        if let Some(code) = normalize_stock_code(token) {
-            return Some(code);
-        }
-    }
-    None
+fn finding_target_code(target: &str) -> Option<String> {
+    let code = target
+        .strip_suffix('）')
+        .and_then(|label| label.rsplit_once('（'))
+        .map_or(target, |(_, code)| code);
+    normalize_stock_code(code)
 }
 fn limit_chars(value: &str, limit: usize) -> String {
     value.chars().take(limit).collect()
@@ -3903,6 +4430,15 @@ mod tests {
 
     impl NewsHttpFixture {
         fn start(status: u16, body: Vec<u8>, body_delay: Duration) -> Self {
+            Self::start_with_content_type(status, None, body, body_delay)
+        }
+
+        fn start_with_content_type(
+            status: u16,
+            content_type: Option<&str>,
+            body: Vec<u8>,
+            body_delay: Duration,
+        ) -> Self {
             use std::io::{Read, Write};
             use std::net::TcpListener;
 
@@ -3913,6 +4449,7 @@ mod tests {
             let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
             let captured = requests.clone();
             let stopped = stop.clone();
+            let content_type = content_type.map(str::to_owned);
             let worker = std::thread::spawn(move || {
                 let deadline = std::time::Instant::now() + Duration::from_secs(5);
                 while !stopped.load(AtomicOrdering::Relaxed) && std::time::Instant::now() < deadline
@@ -3948,7 +4485,13 @@ mod tests {
                         .unwrap()
                         .push(String::from_utf8_lossy(&request).into_owned());
                     // No Content-Length: oversized tests must exercise the streaming bound.
-                    let headers = format!("HTTP/1.1 {status} Fixture\r\nConnection: close\r\n\r\n");
+                    let content_type = content_type
+                        .as_ref()
+                        .map(|value| format!("Content-Type: {value}\r\n"))
+                        .unwrap_or_default();
+                    let headers = format!(
+                        "HTTP/1.1 {status} Fixture\r\n{content_type}Connection: close\r\n\r\n"
+                    );
                     let _ = stream.write_all(headers.as_bytes());
                     std::thread::sleep(body_delay);
                     let _ = stream.write_all(&body);
@@ -3996,6 +4539,67 @@ mod tests {
             .text()
             .await
             .map_err(|error| error.to_string())
+    }
+
+    #[test]
+    fn news_text_decoder_honors_declared_charset_and_keeps_gbk_fallback() {
+        let client = news_fixture_client("direct", None);
+        let big5 = vec![0xAA, 0xD1, 0xB2, 0xBC];
+        assert_eq!(encoding_rs::BIG5.decode(&big5).0, "股票");
+
+        let powershell_primary = NewsHttpFixture::start_with_content_type(
+            200,
+            Some("text/plain; charset=Big5"),
+            big5.clone(),
+            Duration::ZERO,
+        );
+        let primary_text = tauri::async_runtime::block_on(http_get_text_with_headers_timeout(
+            &client,
+            &powershell_primary.url,
+            "",
+            2,
+        ))
+        .unwrap();
+        assert_eq!(powershell_primary.requests().len(), 1);
+        assert_eq!(
+            primary_text,
+            "股票",
+            "fixture request: {:?}",
+            powershell_primary.requests()
+        );
+
+        let reqwest_direct = NewsHttpFixture::start_with_content_type(
+            200,
+            Some("text/plain; charset=Big5"),
+            big5,
+            Duration::ZERO,
+        );
+        let direct_text = tauri::async_runtime::block_on(stock_news_text_with_legacy(
+            &client,
+            "00700.HK",
+            &reqwest_direct.url,
+            "",
+            2,
+            async { Err("legacy transport must not run for HK".to_string()) },
+        ))
+        .unwrap();
+        assert_eq!(direct_text, "股票");
+        let direct_requests = reqwest_direct.requests();
+        assert_eq!(direct_requests.len(), 1);
+        assert!(direct_requests[0].starts_with("GET /stock-news HTTP/1.1"));
+
+        let gbk_without_charset =
+            NewsHttpFixture::start(200, vec![0xB9, 0xC9, 0xC6, 0xB1], Duration::ZERO);
+        let gbk_text = tauri::async_runtime::block_on(stock_news_text_with_legacy(
+            &client,
+            "00700.HK",
+            &gbk_without_charset.url,
+            "",
+            2,
+            async { Err("legacy transport must not run for HK".to_string()) },
+        ))
+        .unwrap();
+        assert_eq!(gbk_text, "股票");
     }
 
     #[test]
@@ -4449,6 +5053,87 @@ mod tests {
     }
 
     #[test]
+    fn public_source_freshness_rejects_undated_or_malformed_items() {
+        let fetched_at = epoch_millis();
+        let current =
+            chrono::DateTime::<chrono::Utc>::from_timestamp_millis(fetched_at as i64).unwrap();
+        let rss_date = current.format("%a, %d %b %Y %H:%M:%S GMT").to_string();
+        let atom_date = current.format("%Y-%m-%dT%H:%M:%SZ").to_string();
+        let out_of_range_time = format!("{} 25:00:00", current.format("%Y-%m-%d"));
+        let rss = format!(
+            "<rss><channel>\
+                <item><title>current-rss</title><link>https://example.com/current-rss</link>\
+                    <pubDate>{rss_date}</pubDate></item>\
+                <item><title>malformed</title><link>https://example.com/malformed</link>\
+                    <pubDate>not-a-date</pubDate></item>\
+                <item><title>impossible-date</title><link>https://example.com/impossible-date</link>\
+                    <pubDate>2026-02-30 12:00:00</pubDate></item>\
+                <item><title>out-of-range-time</title><link>https://example.com/out-of-range-time</link>\
+                    <pubDate>{out_of_range_time}</pubDate></item>\
+            </channel></rss>"
+        );
+        let atom = format!(
+            r#"
+            <feed>
+              <entry><title>current-atom</title><link href="https://example.com/current-atom" />
+                <updated>{atom_date}</updated></entry>
+              <entry><title>old</title><link href="https://example.com/old" />
+                <updated>2000-01-01T00:00:00Z</updated></entry>
+              <entry><title>undated</title><link href="https://example.com/undated" />
+                <summary>No publication timestamp</summary></entry>
+            </feed>
+        "#
+        );
+        let mut items = parse_public_feed(&rss, "RSS", SOURCE_TIER_NEWS_MEDIA, 10);
+        items.extend(parse_public_feed(&atom, "Atom", SOURCE_TIER_NEWS_MEDIA, 10));
+        for item in &mut items {
+            item["fetched_at_epoch_ms"] = json!(fetched_at);
+        }
+
+        assert_eq!(items[0]["published_at"], rss_date);
+        assert!(published_item_epoch(&items[0]).is_some());
+        let legacy_item =
+            json!({"published_at":"2026-02-30 12:00:00","fetched_at_epoch_ms":fetched_at});
+        assert_eq!(
+            item_epoch(&legacy_item),
+            parse_time_epoch_millis("2026-02-30 12:00:00").unwrap()
+        );
+        assert_eq!(published_item_epoch(&legacy_item), None);
+        for title in [
+            "malformed",
+            "impossible-date",
+            "out-of-range-time",
+            "undated",
+        ] {
+            let item = items
+                .iter()
+                .find(|item| item.get("title").and_then(Value::as_str) == Some(title))
+                .unwrap();
+            assert_eq!(
+                published_item_epoch(item),
+                None,
+                "{title} should be undated"
+            );
+        }
+
+        let cutoff = fetched_at.saturating_sub(24 * 60 * 60 * 1_000);
+        let legacy_admitted = items
+            .iter()
+            .filter(|item| item_epoch(item) >= cutoff)
+            .filter_map(|item| item.get("title").and_then(Value::as_str))
+            .collect::<Vec<_>>();
+        assert!(legacy_admitted.contains(&"undated"));
+        assert!(legacy_admitted.contains(&"malformed"));
+
+        let publication_admitted = items
+            .iter()
+            .filter(|item| published_item_epoch(item).is_some_and(|published| published >= cutoff))
+            .filter_map(|item| item.get("title").and_then(Value::as_str))
+            .collect::<Vec<_>>();
+        assert_eq!(publication_admitted, vec!["current-rss", "current-atom"]);
+    }
+
+    #[test]
     fn hk_sina_fixture_keeps_canonical_code_and_news_provenance() {
         let stock = json!({"code":"00700.HK", "name":"Tencent", "market":"hk"});
         let relations = HashMap::new();
@@ -4465,17 +5150,92 @@ mod tests {
         assert_eq!(items[0]["published_at"], "2026-10-29 09:15:00");
 
         let evidence = items.iter().map(news_evidence).collect::<Vec<_>>();
-        let llm_input = news_llm_payload(
-            &["00700.HK".to_string()],
-            &[],
-            &evidence,
-            &HashMap::from([("00700.HK".to_string(), stock)]),
-            &[],
-            "hk",
-        );
+        let scope = ["00700.HK".to_string()];
+        let stocks = HashMap::from([("00700.HK".to_string(), stock)]);
+        let findings = build_stock_news_findings(&scope, &evidence, &stocks);
+        let llm_input = news_llm_payload(&scope, &[], &evidence, &stocks, &findings, "hk");
         assert_eq!(llm_input["market"], "hk");
         assert_eq!(llm_input["scope_codes"], json!(["00700.HK"]));
+        assert_eq!(
+            llm_input["rule_findings"][0]["target"],
+            "Tencent（00700.HK）"
+        );
+        assert_eq!(
+            finding_target_code("Tencent（00700.HK）").as_deref(),
+            Some("00700.HK")
+        );
         assert!(news_llm_system_prompt("hk").contains("港股"));
+    }
+
+    #[test]
+    fn public_source_freshness_preserves_offsets_and_rejects_trailing_junk() {
+        let cutoff = parse_published_time_epoch_millis("2026-11-28T18:00:00Z").unwrap();
+        let cases = [
+            (
+                "expired",
+                "2026-11-28 20:00:00+08:00",
+                Some("2026-11-28 20:00:00+08:00"),
+                Some("2026-11-28T12:00:00Z"),
+            ),
+            (
+                "fresh",
+                "2026-11-28 20:00:00-03:00",
+                Some("2026-11-28 20:00:00-03:00"),
+                Some("2026-11-28T23:00:00Z"),
+            ),
+            (
+                "legacy slash date",
+                "2026/11/28",
+                Some("2026-11-28"),
+                Some("2026-11-28T00:00:00Z"),
+            ),
+            ("malformed date", "2026-11-28oops", None, None),
+            ("malformed time", "2026-11-28 20:00:00junk", None, None),
+        ];
+        let (mut rss, mut html) = ("<rss><channel>".to_string(), "<ul>".to_string());
+        for (name, timestamp, _, _) in cases {
+            rss.push_str(&format!(
+                "<item><title>{name} publication</title><pubDate>{timestamp}</pubDate></item>"
+            ));
+            html.push_str(&format!(
+                "<li><a href=\"/article\" datetime=\"{timestamp}\">{name} publication</a></li>"
+            ));
+        }
+        rss.push_str("</channel></rss>");
+        html.push_str("</ul>");
+        let feed_items = parse_public_feed(&rss, "Feed", SOURCE_TIER_NEWS_MEDIA, 10);
+        let html_items = parse_public_html_list(
+            &html,
+            "https://example.com/",
+            "HTML",
+            SOURCE_TIER_NEWS_MEDIA,
+            10,
+        );
+        for items in [&feed_items, &html_items] {
+            for (name, _, expected_published_at, expected_epoch) in cases {
+                let title = format!("{name} publication");
+                let item = items.iter().find(|item| item["title"] == title);
+                assert_eq!(
+                    item.and_then(|item| item["published_at"].as_str()),
+                    expected_published_at,
+                    "{name} stored publication time"
+                );
+                assert_eq!(
+                    item.and_then(published_item_epoch),
+                    expected_epoch.and_then(parse_published_time_epoch_millis),
+                    "{name} publication epoch"
+                );
+                if let Some(item) = item {
+                    assert!(item.get("published_at_epoch_ms").is_none());
+                }
+            }
+            let admitted = items
+                .iter()
+                .filter(|item| published_item_epoch(item).is_some_and(|epoch| epoch >= cutoff))
+                .map(|item| item["title"].as_str().unwrap())
+                .collect::<Vec<_>>();
+            assert_eq!(admitted, vec!["fresh publication"]);
+        }
     }
 
     #[test]
@@ -4772,6 +5532,280 @@ mod tests {
     }
 
     #[test]
+    fn news_evidence_labels_order_events_before_generic_positive_terms() {
+        let evidence = news_evidence(&json!({
+            "title":"客户订单增长并获中标",
+            "summary":"业务增长和合作改善",
+            "source":"交易所公告",
+            "source_tier":"filing",
+            "stock_codes":["300750.SZ"],
+            "sentiment":"positive"
+        }));
+
+        assert_eq!(evidence["event_type"], "order_contract");
+        assert_eq!(evidence["event_confidence"], "高");
+    }
+
+    #[test]
+    fn news_evidence_risk_and_policy_labels_override_generic_positive_terms() {
+        let risk = news_evidence(&json!({
+            "title":"订单增长但遭监管调查并被处罚",
+            "summary":"公司业务改善",
+            "source":"交易所公告",
+            "source_tier":"filing",
+            "stock_codes":["300750.SZ"],
+            "sentiment":"negative"
+        }));
+        let policy = news_evidence(&json!({
+            "title":"产业政策支持新能源增长",
+            "summary":"政策落地推动行业改善",
+            "source":"中国政府网",
+            "source_tier":"policy_official",
+            "stock_codes":["300750.SZ"],
+            "sentiment":"positive"
+        }));
+
+        assert_eq!(risk["event_type"], "risk_incident");
+        assert_eq!(policy["event_type"], "policy_regulation");
+        assert_eq!(risk["event_confidence"], "高");
+        assert_eq!(policy["event_confidence"], "高");
+    }
+
+    #[test]
+    fn unknown_event_text_has_low_event_confidence() {
+        let evidence = news_evidence(&json!({
+            "title":"行业观察",
+            "summary":"阶段性讨论",
+            "source":"第一财经",
+            "source_tier":"news_media",
+            "stock_codes":["300750.SZ"],
+            "sentiment":"uncertain"
+        }));
+
+        assert_eq!(evidence["event_type"], "unknown");
+        assert_eq!(evidence["event_confidence"], "低");
+    }
+
+    #[test]
+    fn news_evidence_distinguishes_sanctions_and_specific_corporate_events() {
+        for (title, event_type, confidence) in [
+            ("公司宣布受到制裁", "policy_regulation", "高"),
+            ("Company faces a sanction", "policy_regulation", "高"),
+            ("Company faces sanctions", "policy_regulation", "高"),
+            ("证监会对公司作出行政处罚", "policy_regulation", "高"),
+            ("公司完成股份回购", "corporate_action", "高"),
+            ("公司公告收到监管罚款", "policy_regulation", "高"),
+            ("上市公司发布公告", "unknown", "低"),
+            ("公司举办市场交流会", "unknown", "低"),
+            ("公司披露净利润同比增长", "financial_performance", "高"),
+            ("新产线正式投产", "capacity_production", "高"),
+            ("公司股价上涨", "market_sentiment", "高"),
+        ] {
+            let evidence = news_evidence(&json!({"title":title, "source_tier":"filing"}));
+            assert_eq!(evidence["event_type"], event_type, "{title}");
+            assert_eq!(evidence["event_confidence"], confidence, "{title}");
+        }
+    }
+
+    #[test]
+    fn event_evidence_confidence_uses_the_strongest_recognized_source() {
+        let community = news_evidence(&json!({"title":"传闻公司已中标", "source_tier":"social"}));
+        let media = news_evidence(&json!({"title":"公司确认签订合同", "source_tier":"news_media"}));
+        let official = news_evidence(&json!({"title":"公司公告中标", "source_tier":"filing"}));
+        assert_eq!(community["event_confidence"], "低");
+        assert_eq!(media["event_confidence"], "中");
+        assert_eq!(
+            evidence_confidence(&[community.clone(), media.clone()]),
+            "中"
+        );
+        assert_eq!(evidence_confidence(&[community, media, official]), "高");
+    }
+
+    #[test]
+    fn news_event_classification_requires_word_boundaries_for_english_terms() {
+        for (title, event, confidence) in [
+            ("The use of this symbol is forbidden", "unknown", "低"),
+            ("Company wins a BID for equipment", "order_contract", "高"),
+            ("公司获得customer order并开始筹备", "order_contract", "高"),
+            (
+                "Company announces a cash flow update",
+                "financial_performance",
+                "高",
+            ),
+        ] {
+            let evidence = news_evidence(&json!({"title": title, "source_tier": "filing"}));
+            assert_eq!(evidence["event_type"], event, "{title}");
+            assert_eq!(evidence["event_confidence"], confidence, "{title}");
+        }
+    }
+
+    #[test]
+    fn community_evidence_stays_low_confidence_in_findings() {
+        let stocks = stock_map(&json!({
+            "stocks":[{"code":"300750.SZ", "name":"CATL", "industry":"battery"}]
+        }));
+        let evidence = vec![news_evidence(&json!({
+            "title":"社区传闻公司将获订单",
+            "summary":"股吧讨论订单增长",
+            "source":"东方财富股吧",
+            "source_tier":"community",
+            "stock_codes":["300750.SZ"],
+            "sentiment":"positive"
+        }))];
+
+        let findings = build_stock_news_findings(&["300750.SZ".to_string()], &evidence, &stocks);
+
+        assert_eq!(findings[0]["evidence_confidence"], "低");
+        assert_eq!(findings[0]["confidence"], "低");
+        assert_eq!(findings[0]["direction"], "不确定");
+        assert!(findings[0]["impact_chain"]
+            .as_str()
+            .unwrap()
+            .contains("待核查"));
+        assert_eq!(
+            sentiment_groups(&evidence, "plain_news")["positive"]
+                .as_array()
+                .unwrap()
+                .len(),
+            1
+        );
+        assert!(findings[0]["pending_checks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|check| check.as_str().unwrap().contains("社区讨论")));
+
+        let proposed = json!({"findings":[{"target":"300750.SZ", "direction":"positive",
+            "confidence":"high", "impact_chain":"订单已确认", "pending_checks":["无"]}]});
+        assert_eq!(merge_llm_findings(&findings, &proposed), findings);
+    }
+
+    #[test]
+    fn findings_use_recognized_non_community_events_for_direction() {
+        let code = "300750.SZ".to_string();
+        let community = news_evidence(&json!({"title":"社区传闻公司已中标", "stock_codes":[code],
+            "source_tier":"social", "sentiment":"positive"}));
+        let evidence = [
+            news_evidence(&json!({"title":"上市公司发布公告", "stock_codes":[code],
+                "source_tier":"filing", "sentiment":"positive"})),
+            news_evidence(&json!({"title":"公司股价上涨", "stock_codes":[code],
+                "source_tier":"news_media", "sentiment":"positive"})),
+            news_evidence(&json!({"title":"公司公告合同违约", "stock_codes":[code],
+                "source_tier":"filing", "sentiment":"negative"})),
+        ];
+        let all_evidence = [evidence.clone().to_vec(), vec![community.clone()]].concat();
+        let stocks = HashMap::from([(code.clone(), json!({"name":"A 股 600519 比较组"}))]);
+        let findings =
+            build_stock_news_findings(std::slice::from_ref(&code), &all_evidence, &stocks);
+        assert_eq!(findings[0]["direction"], "利空");
+        assert_eq!(findings[0]["evidence"].as_array().unwrap().len(), 4);
+        assert!(!is_impact_evidence(&community));
+        assert!(findings[0]["pending_checks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|check| check.as_str().unwrap().contains("社区讨论")));
+
+        let input = news_llm_payload(
+            std::slice::from_ref(&code),
+            &[],
+            &all_evidence,
+            &stocks,
+            &findings,
+            "cn",
+        );
+        let model_evidence = input["evidence"].as_array().unwrap();
+        assert_eq!(model_evidence.len(), 1);
+        assert_eq!(model_evidence[0]["title"], "公司公告合同违约");
+        assert!(model_evidence[0].get("event_type").is_none());
+        assert!(model_evidence[0].get("event_confidence").is_none());
+        assert!(input.get("target_codes").is_none());
+        assert_eq!(
+            input["rule_findings"],
+            json!([{
+                "target": "A 股 600519 比较组（300750.SZ）",
+                "direction": "利空",
+                "confidence": "低",
+                "impact_chain": findings[0]["impact_chain"],
+                "evidence_titles": ["公司公告合同违约"],
+                "pending_checks": findings[0]["pending_checks"],
+            }])
+        );
+        let proposed = json!({"findings":[{"target":code, "pending_checks":["核验合同条款"]}]});
+        let result = merge_llm_findings(&findings, &proposed);
+        let checks = result[0]["pending_checks"].as_array().unwrap();
+        assert!(checks
+            .iter()
+            .any(|check| check.as_str().unwrap().contains("社区讨论")));
+        assert!(checks.contains(&json!("核验合同条款")));
+    }
+
+    #[test]
+    fn findings_prefer_direct_disclosures_over_lower_tier_event_sentiment() {
+        let code = "300750.SZ".to_string();
+        let evidence = [
+            news_evidence(&json!({"title":"公司公告合同违约", "stock_codes":[code],
+                "source_tier":"filing", "sentiment":"negative"})),
+            news_evidence(
+                &json!({"title":"媒体报道公司拿到订单", "stock_codes":[code],
+                "source_tier":"news_media", "sentiment":"positive"}),
+            ),
+            news_evidence(
+                &json!({"title":"媒体报道公司再次中标", "stock_codes":[code],
+                "source_tier":"news_media", "sentiment":"positive"}),
+            ),
+        ];
+        let findings =
+            build_stock_news_findings(std::slice::from_ref(&code), &evidence, &HashMap::new());
+        assert_eq!(findings[0]["direction"], "利空");
+    }
+
+    #[test]
+    fn recognized_market_sentiment_can_set_direction_without_becoming_impact_evidence() {
+        let code = "300750.SZ".to_string();
+        let evidence = [news_evidence(&json!({
+            "title":"公司股价上涨", "stock_codes":[code], "source_tier":"news_media",
+            "sentiment":"positive"
+        }))];
+        assert_eq!(evidence[0]["event_type"], "market_sentiment");
+
+        let findings =
+            build_stock_news_findings(std::slice::from_ref(&code), &evidence, &HashMap::new());
+        assert_eq!(findings[0]["direction"], "利好");
+        assert_eq!(findings[0]["evidence_confidence"], "中");
+        assert!(findings[0]["impact_chain"]
+            .as_str()
+            .unwrap()
+            .contains("待核查"));
+
+        let payload = news_llm_payload(
+            std::slice::from_ref(&code),
+            &[],
+            &evidence,
+            &HashMap::new(),
+            &findings,
+            "cn",
+        );
+        assert!(payload["evidence"].as_array().unwrap().is_empty());
+    }
+
+    #[test]
+    fn stock_news_impact_description_does_not_attribute_aggregate_direction_to_a_named_event() {
+        let code = "300750.SZ".to_string();
+        let evidence = [
+            news_evidence(&json!({"title":"公司股价下跌", "stock_codes":[code],
+                "source_tier":"filing", "sentiment":"negative"})),
+            news_evidence(&json!({"title":"公司确认中标", "stock_codes":[code],
+                "source_tier":"news_media", "sentiment":"positive"})),
+        ];
+        let findings = build_stock_news_findings(&[code], &evidence, &HashMap::new());
+        assert_eq!(findings[0]["direction"], "利空");
+        let impact = findings[0]["impact_chain"].as_str().unwrap();
+        assert!(impact.contains("订单") && impact.contains("待核查"));
+        assert!(!impact.contains("利空"), "{impact}");
+    }
+
+    #[test]
     fn sentiment_groups_separate_positive_and_negative_news() {
         let items = vec![
             news_evidence(
@@ -4800,16 +5834,111 @@ mod tests {
         assert_eq!(findings[0]["direction"], "利好");
         assert_eq!(findings[0]["evidence"].as_array().unwrap().len(), 1);
     }
+
     #[test]
-    fn llm_merge_normalizes_english_direction() {
-        let base = vec![
-            json!({"target":"宁德时代（300750.SZ）", "direction":"不确定", "confidence":"低", "impact_chain":"原始判断", "evidence":[], "pending_checks":[]}),
+    fn findings_describe_the_neighbor_that_has_event_evidence() {
+        let code = "300750.SZ".to_string();
+        let stocks = stock_map(&json!({"stocks":[
+            {"code":code, "name":"目标公司"},
+            {"code":"002594.SZ", "name":"有证据公司"},
+            {"code":"600000.SH", "name":"无证据公司"}
+        ]}));
+        let relations = [
+            json!({"source_code":"600000.SH", "target_code":code, "relation_type":"supply_chain", "weight":0.9}),
+            json!({"source_code":"002594.SZ", "target_code":code, "relation_type":"manufacturing_chain", "weight":0.7}),
         ];
-        let llm = json!({"findings":[{"target":"300750.SZ", "direction":"positive", "confidence":"medium", "impact_chain":"模型判断", "pending_checks":["核查公告"]}]});
+        let evidence = [news_evidence(
+            &json!({"title":"公司确认中标", "stock_codes":["002594.SZ"],
+            "source_tier":"news_media", "sentiment":"positive"}),
+        )];
+        let result = build_findings(&[code], &relations, &evidence, &stocks);
+        let chain = result[0]["impact_chain"].as_str().unwrap();
+        assert!(chain.contains("有证据公司") && chain.contains("制造链") && chain.contains("订单"));
+        assert!(!chain.contains("无证据公司"));
+        assert_eq!(result[0]["confidence"], "低");
+    }
+
+    #[test]
+    fn related_event_evidence_can_raise_impact_confidence() {
+        let code = "300750.SZ".to_string();
+        let neighbor = "002594.SZ";
+        let stocks = stock_map(&json!({"stocks":[
+            {"code":code, "name":"目标公司"},
+            {"code":neighbor, "name":"关联公司"}
+        ]}));
+        let relations = [json!({"source_code":neighbor, "target_code":code,
+            "relation_type":"supply_chain", "weight":0.8})];
+        let evidence = [
+            news_evidence(
+                &json!({"title":"关联公司中标储能合同", "stock_codes":[neighbor],
+                "source_tier":"news_media", "source":"媒体甲", "sentiment":"positive"}),
+            ),
+            news_evidence(
+                &json!({"title":"关联公司签约交付设备", "stock_codes":[neighbor],
+                "source_tier":"news_media", "source":"媒体乙", "sentiment":"positive"}),
+            ),
+            news_evidence(
+                &json!({"title":"关联公司获得客户订单", "stock_codes":[neighbor],
+                "source_tier":"news_media", "source":"媒体丙", "sentiment":"positive"}),
+            ),
+        ];
+        let findings = build_findings(&[code], &relations, &evidence, &stocks);
+        assert_eq!(findings[0]["confidence"], "中");
+        assert_eq!(findings[0]["direction"], "利好");
+    }
+
+    #[test]
+    fn findings_confidence_uses_the_displayed_impact_path() {
+        let code = "300750.SZ".to_string();
+        let relations = [
+            json!({"source_code":"600000.SH", "target_code":code,
+                "relation_type":"manufacturing_chain", "weight":0.7}),
+            json!({"source_code":"002594.SZ", "target_code":code,
+                "relation_type":"supply_chain", "weight":0.9}),
+        ];
+        let evidence = [
+            news_evidence(
+                &json!({"title":"确认新增生产线", "stock_codes":["600000.SH"],
+                "source_tier":"filing"}),
+            ),
+            news_evidence(&json!({"title":"收到储能订单", "stock_codes":["002594.SZ"],
+                "source_tier":"news_media"})),
+            news_evidence(&json!({"title":"签订设备合同", "stock_codes":["002594.SZ"],
+                "source_tier":"news_media"})),
+            news_evidence(
+                &json!({"title":"获得储能供应合同", "stock_codes":["002594.SZ"],
+                "source_tier":"news_media"}),
+            ),
+        ];
+        let findings = build_findings(&[code], &relations, &evidence, &HashMap::new());
+        let chain = findings[0]["impact_chain"].as_str().unwrap();
+        assert!(chain.contains("600000.SH") && chain.contains("制造链"));
+        assert_eq!(findings[0]["evidence_confidence"], "高");
+        assert_eq!(findings[0]["confidence"], "低");
+    }
+    #[test]
+    fn llm_merge_keeps_local_analysis_and_adds_pending_questions() {
+        let base = vec![
+            json!({"target":"宁德时代（300750.SZ）", "direction":"不确定", "confidence":"低", "impact_chain":"原始判断", "evidence":[news_evidence(&json!({"title":"公司确认中标", "source_tier":"filing"}))], "pending_checks":[]}),
+        ];
+        let llm = json!({"notes":["公司已经确认获利"], "findings":[{"target":"300750.SZ",
+            "direction":"positive", "confidence":"high", "impact_chain":"订单已经传导到目标公司",
+            "evidence_confidence":"高", "pending_checks":["核查公告"]}]});
         let merged = merge_llm_findings(&base, &llm);
-        assert_eq!(merged[0]["direction"], "利好");
-        assert_eq!(merged[0]["confidence"], "中");
-        assert_eq!(merged[0]["impact_chain"], "模型判断");
+        assert_eq!(merged[0]["direction"], "不确定");
+        assert_eq!(merged[0]["confidence"], "低");
+        assert_eq!(merged[0]["impact_chain"], "原始判断");
+        assert_eq!(merged[0]["pending_checks"], json!(["核查公告"]));
+        assert!(merged[0].get("evidence_confidence").is_none());
+        assert!(merged[0].get("notes").is_none());
+        assert!(
+            news_llm_system_prompt("cn").contains("仅输出待核查问题")
+                && !news_llm_system_prompt("cn").contains("\"direction\"")
+        );
+        assert!(
+            news_llm_system_prompt("hk").contains("仅输出待核查问题")
+                && !news_llm_system_prompt("hk").contains("\"impact_chain\"")
+        );
     }
 }
 

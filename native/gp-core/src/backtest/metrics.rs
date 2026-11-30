@@ -31,40 +31,42 @@ pub(super) fn equal_weight_benchmark_curve(
     histories: &[BacktestHistory],
     initial_cash: f64,
     start_date: Option<NaiveDate>,
-) -> Vec<EquityPoint> {
-    backtest_calendar(histories)
+) -> (Vec<EquityPoint>, Vec<String>) {
+    let dates = backtest_calendar(histories)
         .into_iter()
         .filter(|date| start_date.is_none_or(|start| *date >= start))
-        .filter_map(|date| {
-            let values: Vec<f64> = histories
+        .collect::<Vec<_>>();
+    let Some(first_date) = dates.first().copied() else {
+        return (Vec::new(), Vec::new());
+    };
+    // Buy once using quotes available on the same initial session. Later listings
+    // cannot change the basket, its weights, or an earlier price denominator.
+    let basket = histories
+        .iter()
+        .filter_map(|history| price_on_date(history, first_date).map(|price| (history, price)))
+        .collect::<Vec<_>>();
+    let symbols = basket
+        .iter()
+        .map(|(history, _)| history.code.clone())
+        .collect();
+    let curve = dates
+        .into_iter()
+        .map(|date| {
+            let value = basket
                 .iter()
-                .filter_map(|history| {
-                    let first = match start_date {
-                        Some(start) => history
-                            .prices
-                            .range(start..)
-                            .next()
-                            .map(|(_, price)| *price)?,
-                        None => history.prices.values().next().copied()?,
-                    };
-                    let price = latest_price_on_or_before(history, date)?;
-                    if first > 0.0 && price > 0.0 {
-                        Some(price / first)
-                    } else {
-                        None
-                    }
+                .map(|(history, first_price)| {
+                    latest_price_on_or_before(history, date)
+                        .expect("the initial benchmark quote remains available")
+                        / first_price
                 })
-                .collect();
-            if values.is_empty() {
-                None
-            } else {
-                Some(EquityPoint {
-                    date: date.format("%Y-%m-%d").to_string(),
-                    equity: initial_cash * values.iter().sum::<f64>() / values.len() as f64,
-                })
+                .sum::<f64>();
+            EquityPoint {
+                date: date.format("%Y-%m-%d").to_string(),
+                equity: initial_cash * value / basket.len() as f64,
             }
         })
-        .collect()
+        .collect();
+    (curve, symbols)
 }
 
 pub(super) fn selected_symbols_from_latest_rebalance(
@@ -230,7 +232,7 @@ pub(super) fn backtest_metrics(
         None
     };
 
-    let mut rolling_max = first.equity;
+    let mut rolling_max = denominator.max(first.equity);
     let mut max_drawdown = 0.0_f64;
     for point in equity_curve {
         rolling_max = rolling_max.max(point.equity);

@@ -13,6 +13,7 @@
     "market::external_market_cache_tests::configured_network_proxy_rejects_embedded_authentication": "market::cache::external_market_cache_tests::configured_network_proxy_rejects_embedded_authentication",
     "market::external_market_cache_tests::configured_network_proxy_routes_requests_through_the_selected_proxy": "market::cache::external_market_cache_tests::configured_network_proxy_routes_requests_through_the_selected_proxy",
     "market::external_market_cache_tests::sanitize_path_part_keeps_dot_only_components_inside_cache_root": "market::cache::external_market_cache_tests::sanitize_path_part_keeps_dot_only_components_inside_cache_root",
-    "market::external_market_cache_tests::cache_version_tracks_sqlite_and_legacy_source_changes": "market::cache::external_market_cache_tests::cache_version_tracks_sqlite_and_legacy_source_changes"
+    "market::external_market_cache_tests::cache_version_tracks_sqlite_and_legacy_source_changes": "market::cache::external_market_cache_tests::cache_version_tracks_sqlite_and_legacy_source_changes",
+    "news_rag::tests::llm_merge_normalizes_english_direction": "news_rag::tests::llm_merge_keeps_local_analysis_and_adds_pending_questions"
   }
 }

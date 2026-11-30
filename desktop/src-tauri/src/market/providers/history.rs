@@ -2,9 +2,9 @@ use crate::market::providers::eastmoney::fetch_eastmoney_daily_history;
 use crate::market::providers::tencent::fetch_tencent_daily_history;
 use crate::network::http::build_tencent_http_client;
 #[cfg(windows)]
-use crate::network::http::decode_utf8_lossy;
+use crate::network::http::decode_http_text;
 #[cfg(windows)]
-use crate::network::powershell::powershell_http_get_bytes;
+use crate::network::powershell::powershell_http_get_response;
 use serde_json::Value;
 use std::time::Duration;
 
@@ -71,10 +71,12 @@ pub(crate) async fn fetch_daily_history_text(
     label: &str,
 ) -> Result<String, String> {
     let primary_error = match client.get(url).send().await {
-        Ok(response) if response.status().is_success() => match response.text().await {
-            Ok(text) => return Ok(text),
-            Err(error) => format!("{label} response read failed: {error}"),
-        },
+        Ok(response) if response.status().is_success() => {
+            match crate::network::http::read_public_response_text(response).await {
+                Ok(text) => return Ok(text),
+                Err(error) => format!("{label} response read failed: {error}"),
+            }
+        }
         Ok(response) => format!("{label} HTTP {}", response.status().as_u16()),
         Err(error) => format!("{label} request failed: {error}"),
     };
@@ -82,13 +84,17 @@ pub(crate) async fn fetch_daily_history_text(
     #[cfg(windows)]
     {
         let fallback_url = url.to_string();
-        let bytes = crate::runtime::run_transport_bound("market blocking transport", move || {
-            powershell_http_get_bytes(&fallback_url, OBSERVE_HISTORY_TIMEOUT_SECS)
-        })
-        .await
-        .map_err(|error| format!("{primary_error}; PowerShell fallback task failed: {error}"))?
-        .map_err(|error| format!("{primary_error}; PowerShell fallback failed: {error}"))?;
-        return Ok(decode_utf8_lossy(bytes));
+        let response =
+            crate::runtime::run_transport_bound("market blocking transport", move || {
+                powershell_http_get_response(&fallback_url, OBSERVE_HISTORY_TIMEOUT_SECS)
+            })
+            .await
+            .map_err(|error| format!("{primary_error}; PowerShell fallback task failed: {error}"))?
+            .map_err(|error| format!("{primary_error}; PowerShell fallback failed: {error}"))?;
+        return Ok(decode_http_text(
+            &response.body,
+            response.content_type.as_deref(),
+        ));
     }
 
     #[cfg(not(windows))]

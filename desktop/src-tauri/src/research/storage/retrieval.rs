@@ -7,6 +7,7 @@ use crate::research::time::normalize_research_as_of;
 use jieba_rs::Jieba;
 use rusqlite::params;
 use rusqlite::Connection;
+use rusqlite::OptionalExtension;
 use serde_json::json;
 use serde_json::Value;
 use std::cmp::Ordering;
@@ -174,15 +175,9 @@ impl ResearchStore {
         );
 
         let mut citations = Vec::new();
-        let mut per_document = HashMap::<String, usize>::new();
-        for (candidate, lexical_score, vector_score, retrieval_score) in ranked {
-            let used = per_document
-                .entry(candidate.document_id.clone())
-                .or_default();
-            if *used >= 2 {
-                continue;
-            }
-            *used += 1;
+        for (candidate, lexical_score, vector_score, retrieval_score) in
+            select_ranked_candidates(ranked, top_k)
+        {
             let citation_id = format!("C{}", citations.len() + 1);
             citations.push(ResearchCitation {
                 citation_id,
@@ -251,18 +246,105 @@ pub(in crate::research) struct Candidate {
     remote_export_allowed: bool,
 }
 
+type RankedCandidate = (Candidate, f64, Option<f64>, f64);
+
+fn select_ranked_candidates(ranked: Vec<RankedCandidate>, top_k: usize) -> Vec<RankedCandidate> {
+    let mut selected_indices = Vec::new();
+    let mut per_document = HashMap::<String, usize>::new();
+
+    if top_k >= 3 {
+        for group in ["filing", "financial_snapshot", "news"] {
+            if let Some(index) = ranked
+                .iter()
+                .enumerate()
+                .find_map(|(index, (candidate, ..))| {
+                    if selected_indices.contains(&index)
+                        || source_group(&candidate.source_tier) != Some(group)
+                        || per_document
+                            .get(&candidate.document_id)
+                            .copied()
+                            .unwrap_or_default()
+                            >= 2
+                    {
+                        return None;
+                    }
+                    Some(index)
+                })
+            {
+                selected_indices.push(index);
+                let document_id = &ranked[index].0.document_id;
+                *per_document.entry(document_id.clone()).or_default() += 1;
+            }
+        }
+    }
+
+    let mut selected = selected_indices
+        .iter()
+        .map(|&index| ranked[index].clone())
+        .collect::<Vec<_>>();
+    if selected.len() < top_k {
+        for (index, candidate) in ranked.into_iter().enumerate() {
+            if selected_indices.contains(&index) {
+                continue;
+            }
+            let used = per_document
+                .entry(candidate.0.document_id.clone())
+                .or_default();
+            if *used >= 2 {
+                continue;
+            }
+            *used += 1;
+            selected.push(candidate);
+            if selected.len() >= top_k {
+                break;
+            }
+        }
+    }
+    selected.truncate(top_k);
+    selected
+}
+
+fn source_group(source_tier: &str) -> Option<&'static str> {
+    match source_tier {
+        "filing" => Some("filing"),
+        "financial_snapshot" => Some("financial_snapshot"),
+        "news" | "news_media" => Some("news"),
+        _ => None,
+    }
+}
+
 pub(in crate::research) fn load_candidate(
     connection: &Connection,
     chunk_id: &str,
-) -> Result<Candidate, String> {
+    content_hash: &str,
+    title: &str,
+    stock_code: Option<&str>,
+    remote_safe_only: bool,
+    as_of: Option<&str>,
+) -> Result<Option<Candidate>, String> {
     connection
         .query_row(
             "SELECT c.id, c.document_id, c.title, c.content, c.page_number,
                     c.source_tier, c.source_name, c.published_at, c.url,
                     research_timestamp_utc(c.published_at), d.remote_export_allowed
              FROM chunks c JOIN documents d ON d.id = c.document_id
-             WHERE c.id = ?1",
-            params![chunk_id],
+             JOIN embeddings e ON e.chunk_id = c.id
+             WHERE c.id = ?1 AND c.content_hash = ?2 AND c.title = ?3
+               AND e.content_hash = c.content_hash
+               AND (?4 IS NULL OR EXISTS (
+                    SELECT 1 FROM json_each(c.stock_codes_json) WHERE UPPER(value) = UPPER(?4)
+               ))
+               AND (?5 = 0 OR d.remote_export_allowed = 1)
+               AND (?6 IS NULL OR research_timestamp_utc(c.published_at) <= ?6)
+               AND json_extract(d.metadata_json, '$.news_cache_duplicate_of') IS NULL",
+            params![
+                chunk_id,
+                content_hash,
+                title,
+                stock_code,
+                remote_safe_only as i64,
+                as_of
+            ],
             |row| {
                 Ok(Candidate {
                     chunk_id: row.get(0)?,
@@ -279,6 +361,7 @@ pub(in crate::research) fn load_candidate(
                 })
             },
         )
+        .optional()
         .map_err(|error| format!("failed to load vector candidate {chunk_id}: {error}"))
 }
 

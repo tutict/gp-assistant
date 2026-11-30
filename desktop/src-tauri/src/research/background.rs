@@ -107,8 +107,12 @@ pub(crate) fn rebuild_research_embeddings_for_market(
                 return Err("embedding service returned an unexpected batch size".to_string());
             }
             let items = pending.into_iter().zip(vectors).collect::<Vec<_>>();
-            stored += items.len();
-            store.store_embeddings(&items, crate::research_embeddings::MODEL_ID)?;
+            let publication =
+                store.store_embeddings(&items, crate::research_embeddings::MODEL_ID)?;
+            stored += publication["stored"]
+                .as_u64()
+                .expect("embedding publication reports its actual row count")
+                as usize;
         }
         Ok(json!({
             "stored": stored,
