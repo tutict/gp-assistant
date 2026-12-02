@@ -1,6 +1,7 @@
 use rusqlite::{params, types::Type, Connection, TransactionBehavior};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use tauri::{AppHandle, Manager};
 
@@ -48,6 +49,13 @@ fn evolution_path(app: &AppHandle) -> Result<PathBuf, String> {
 
 pub(crate) struct EvolutionStore {
     connection: Connection,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct EvolutionRuleSnapshot {
+    pub(crate) rule_id: String,
+    pub(crate) version: i64,
+    pub(crate) statement: String,
 }
 
 fn schema_version(connection: &Connection) -> Result<i64, String> {
@@ -190,6 +198,74 @@ impl EvolutionStore {
             }))
         }).map_err(|error| error.to_string())?;
         rows.map(|row| row.map_err(|error| error.to_string()))
+            .collect()
+    }
+
+    fn active_rule_snapshots(
+        &self,
+        selected_rules: &[(String, i64)],
+    ) -> Result<Vec<EvolutionRuleSnapshot>, String> {
+        if selected_rules.is_empty() {
+            return Ok(Vec::new());
+        }
+        if selected_rules.len() > MAX_PROFILE_RULES {
+            return Err("too many selected research rules".to_string());
+        }
+
+        let unique_ids = selected_rules
+            .iter()
+            .map(|(id, _)| id)
+            .collect::<HashSet<_>>();
+        if unique_ids.len() != selected_rules.len() {
+            return Err("selected research rule IDs must be unique".to_string());
+        }
+
+        let placeholders = (1..=selected_rules.len())
+            .map(|index| format!("?{index}"))
+            .collect::<Vec<_>>()
+            .join(",");
+        let query = format!(
+            "SELECT rule_id,version,statement FROM evolution_rules \
+             WHERE status='active' AND rule_id IN ({placeholders})"
+        );
+        let mut statement = self
+            .connection
+            .prepare(&query)
+            .map_err(|error| error.to_string())?;
+        let rule_ids = selected_rules.iter().map(|(id, _)| id).collect::<Vec<_>>();
+        let rows = statement
+            .query_map(rusqlite::params_from_iter(rule_ids), |row| {
+                Ok(EvolutionRuleSnapshot {
+                    rule_id: row.get(0)?,
+                    version: row.get(1)?,
+                    statement: row.get(2)?,
+                })
+            })
+            .map_err(|error| error.to_string())?;
+
+        let mut snapshots = HashMap::with_capacity(selected_rules.len());
+        for row in rows {
+            let snapshot = row.map_err(|error| error.to_string())?;
+            snapshots.insert(snapshot.rule_id.clone(), snapshot);
+        }
+        if snapshots.len() != selected_rules.len() {
+            return Err("one or more selected research rules are missing or inactive".to_string());
+        }
+
+        selected_rules
+            .iter()
+            .map(|(rule_id, expected_version)| {
+                let snapshot = snapshots.remove(rule_id).ok_or_else(|| {
+                    "one or more selected research rules are missing or inactive".to_string()
+                })?;
+                if snapshot.version != *expected_version {
+                    return Err(
+                        "one or more selected research rules changed after confirmation"
+                            .to_string(),
+                    );
+                }
+                Ok(snapshot)
+            })
             .collect()
     }
 
@@ -607,6 +683,16 @@ where
     operation(&store)
 }
 
+pub(crate) fn snapshot_active_rules(
+    app: &AppHandle,
+    selected_rules: &[(String, i64)],
+) -> Result<Vec<EvolutionRuleSnapshot>, String> {
+    if selected_rules.is_empty() {
+        return Ok(Vec::new());
+    }
+    with_store(app, |store| store.active_rule_snapshots(selected_rules))
+}
+
 fn deterministic_review(payload: &Value, suppressed: &[String]) -> Value {
     let question = payload
         .get("question")
@@ -988,5 +1074,123 @@ mod tests {
             .as_array()
             .unwrap()
             .is_empty());
+    }
+
+    #[test]
+    fn active_rule_snapshots_preserve_request_order_and_survive_profile_edits() {
+        let p = path("active-rule-snapshot-order");
+        let store = EvolutionStore::open(&p).unwrap();
+        store
+            .confirm_rule(&json!({
+                "rule_id": "rule-b",
+                "statement": "Check the original filing date.",
+                "source_review_id": "review-b",
+                "evidence_refs": ["evidence-b"]
+            }))
+            .unwrap();
+        store
+            .confirm_rule(&json!({
+                "rule_id": "rule-a",
+                "statement": "Compare profit with operating cash flow.",
+                "source_review_id": "review-a",
+                "evidence_refs": ["evidence-a"]
+            }))
+            .unwrap();
+
+        let snapshots = store
+            .active_rule_snapshots(&[("rule-b".to_string(), 1), ("rule-a".to_string(), 2)])
+            .unwrap();
+        store
+            .edit_rule(&json!({
+                "rule_id": "rule-b",
+                "statement": "Edited after the run snapshot.",
+                "evidence_refs": ["evidence-b"]
+            }))
+            .unwrap();
+
+        assert_eq!(snapshots.len(), 2);
+        assert_eq!(snapshots[0].rule_id, "rule-b");
+        assert_eq!(snapshots[0].version, 1);
+        assert_eq!(snapshots[0].statement, "Check the original filing date.");
+        assert_eq!(snapshots[1].rule_id, "rule-a");
+        assert_eq!(snapshots[1].version, 2);
+        assert_eq!(
+            snapshots[1].statement,
+            "Compare profit with operating cash flow."
+        );
+        let _ = std::fs::remove_file(p);
+    }
+
+    #[test]
+    fn active_rule_snapshots_reject_paused_and_unknown_rules() {
+        let p = path("active-rule-snapshot-status");
+        let store = EvolutionStore::open(&p).unwrap();
+        store
+            .confirm_rule(&json!({
+                "rule_id": "rule-paused",
+                "statement": "Review the source before concluding.",
+                "source_review_id": "review-paused",
+                "evidence_refs": ["evidence-paused"]
+            }))
+            .unwrap();
+        store.set_rule_status("rule-paused", "paused").unwrap();
+
+        assert!(store
+            .active_rule_snapshots(&[("rule-paused".to_string(), 1)])
+            .is_err());
+        assert!(store
+            .active_rule_snapshots(&[("missing-rule".to_string(), 1)])
+            .is_err());
+        assert!(store
+            .active_rule_snapshots(&[
+                ("rule-paused".to_string(), 1),
+                ("rule-paused".to_string(), 1),
+            ])
+            .is_err());
+        let _ = std::fs::remove_file(p);
+    }
+
+    #[test]
+    fn active_rule_snapshots_accept_an_empty_selection() {
+        let p = path("active-rule-snapshot-empty");
+        let store = EvolutionStore::open(&p).unwrap();
+
+        let snapshots = store.active_rule_snapshots(&[]).unwrap();
+
+        assert!(snapshots.is_empty());
+        let _ = std::fs::remove_file(p);
+    }
+
+    #[test]
+    fn active_rule_snapshot_rejects_a_version_changed_after_selection() {
+        let p = path("active-rule-stale-version");
+        let store = EvolutionStore::open(&p).unwrap();
+        store
+            .confirm_rule(&json!({
+                "rule_id": "rule-versioned",
+                "statement": "Review the source before concluding.",
+                "source_review_id": "review-versioned",
+                "evidence_refs": ["evidence-versioned"]
+            }))
+            .unwrap();
+        store
+            .edit_rule(&json!({
+                "rule_id": "rule-versioned",
+                "statement": "Updated after selection.",
+                "evidence_refs": ["evidence-versioned"]
+            }))
+            .unwrap();
+
+        assert!(store
+            .active_rule_snapshots(&[("rule-versioned".to_string(), 1)])
+            .is_err());
+        assert_eq!(
+            store
+                .active_rule_snapshots(&[("rule-versioned".to_string(), 2)])
+                .unwrap()[0]
+                .statement,
+            "Updated after selection."
+        );
+        let _ = std::fs::remove_file(p);
     }
 }

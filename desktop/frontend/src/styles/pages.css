@@ -4297,7 +4297,7 @@ html.kline-mobile-fullscreen .kline-workspace.fullscreen .kline-stats {
 }
 
 .agent-review-tabs button {
-  min-height: 30px;
+  min-height: var(--touch-primary);
   padding: 0 10px;
   border: 0;
   border-radius: var(--radius-xs);
@@ -4328,44 +4328,113 @@ html.kline-mobile-fullscreen .kline-workspace.fullscreen .kline-stats {
   flex-direction: column;
 }
 
-.evolution-profile-content.embedded {
-  display: flex;
-  min-height: 0;
-  flex: 1 1 auto;
-  flex-direction: column;
-  overflow: auto;
-  background: var(--surface);
+.agent-run-drawer[hidden],
+.agent-run-drawer [role="tabpanel"][hidden] {
+  display: none;
 }
 
-.evolution-profile-section {
-  display: flex;
+#agent-review-profile {
+  overflow: auto;
+}
+
+.research-method-workbench {
+  display: grid;
   min-width: 0;
-  flex: 1 1 auto;
-  flex-direction: column;
-  gap: 12px;
+  gap: 18px;
   padding: 16px;
 }
 
-.evolution-profile-intro h2 {
-  margin: 3px 0 0;
-  color: var(--text);
+.research-method-workbench > h3 {
+  margin: 0;
   font-size: var(--fs-title);
 }
 
-.evolution-profile-content.embedded .evolution-note,
-.evolution-profile-content.embedded .evolution-modal p,
-.evolution-profile-content.embedded .evolution-modal small {
+.research-method-workbench h4,
+.research-method-workbench p {
   margin: 0;
 }
 
-.evolution-profile-content.embedded .evolution-rule-list {
+.evolution-profile-section,
+.research-method-experiment,
+.research-method-workbench .agent-gepa-report {
+  display: grid;
+  gap: 10px;
+  min-width: 0;
+  padding-top: 14px;
+  border-top: 1px solid var(--line-soft);
+}
+
+.research-method-section-heading {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.research-method-profile-tools {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.research-method-section-heading small,
+.evolution-profile-section .evolution-rule small {
+  color: var(--text-secondary);
+}
+
+.evolution-profile-section .evolution-rule-list {
   max-height: none;
   overflow: visible;
 }
 
-.evolution-profile-content.embedded .evolution-modal section,
-.evolution-profile-content.embedded .evolution-profile-section > section {
-  margin-top: 0;
+.research-method-check {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: var(--touch-dense);
+  overflow-wrap: anywhere;
+}
+
+.research-method-check input {
+  flex: 0 0 auto;
+  accent-color: var(--accent);
+}
+
+.research-method-workbench :is(button, input, select, textarea, summary):focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.research-method-workbench summary {
+  cursor: pointer;
+}
+
+.research-method-apply {
+  display: grid;
+  gap: 8px;
+  padding: 12px;
+  border: 1px solid var(--line-soft);
+  border-radius: var(--radius-md);
+  background: var(--surface-raised);
+}
+
+.research-method-scores {
+  width: 100%;
+  border-collapse: collapse;
+  font-variant-numeric: tabular-nums;
+}
+
+.research-method-scores :is(th, td) {
+  padding: 8px 6px;
+  border-bottom: 1px solid var(--line-soft);
+  text-align: left;
+}
+
+.research-method-candidate {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 
 .agent-run-drawer-close-control {
@@ -6193,30 +6262,18 @@ html.kline-mobile-fullscreen .kline-workspace.fullscreen .kline-stats {
   background: var(--surface-3);
   color: var(--text);
 }
-/* GEPA prompt lab */
-.agent-gepa-trigger { display: inline-flex; align-items: center; gap: 6px; border: 1px solid var(--line-soft); border-radius: var(--radius-xs); background: var(--surface-raised); color: var(--text-secondary); padding: 7px 11px; font: inherit; font-size: var(--fs-caption); cursor: pointer; }
-.agent-gepa-trigger:hover { border-color: var(--accent); color: var(--text); }
-.agent-gepa-backdrop { position: fixed; inset: 0; z-index: 50; display: grid; place-items: center; padding: 20px; background: var(--scrim); }
-.agent-gepa-panel { width: min(640px, 100%); max-height: min(760px, calc(100vh - 40px)); overflow: auto; padding: 24px; border: 1px solid var(--line-soft); border-radius: var(--radius-sheet); background: var(--surface); box-shadow: var(--shadow-sheet); }
-.agent-gepa-header { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; }
-.agent-gepa-kicker { color: var(--accent); font-size: var(--fs-caption); font-weight: 750; letter-spacing: .16em; }
-.agent-gepa-header h2 { margin: 5px 0 0; font-size: var(--fs-headline); }
-.agent-gepa-description, .agent-gepa-hint, .agent-gepa-meta { color: var(--text-secondary); font-size: var(--fs-caption); line-height: 1.6; }
-.agent-gepa-controls { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin: 18px 0; }
+/* GEPA experiment in the research method workbench */
+.agent-gepa-hint, .agent-gepa-meta { color: var(--text-secondary); font-size: var(--fs-caption); line-height: 1.6; overflow-wrap: anywhere; }
+.agent-gepa-controls { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
 .agent-gepa-controls label { display: grid; gap: 6px; color: var(--text-secondary); font-size: var(--fs-caption); }
 .agent-gepa-controls select { min-height: 36px; border: 1px solid var(--line-soft); border-radius: var(--radius-md); background: var(--surface-raised); color: var(--text); padding: 0 10px; }
-.agent-gepa-actions { display: flex; align-items: center; gap: 12px; }
-.agent-gepa-status { color: var(--text-secondary); font-size: var(--fs-caption); }
-.agent-gepa-error { color: var(--error); font-size: var(--fs-caption); }
-.agent-gepa-report { margin-top: 18px; border-top: 1px solid var(--line-soft); padding-top: 18px; }
-.agent-gepa-score-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; }
-.agent-gepa-score-grid > div { display: grid; gap: 4px; padding: 12px; border-radius: var(--radius-lg); background: var(--surface-raised); }
-.agent-gepa-score-grid span { color: var(--text-secondary); font-size: var(--fs-caption); }
-.agent-gepa-score-grid strong { font-size: var(--fs-headline); }
+.agent-gepa-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; }
+.agent-gepa-status { min-width: 0; color: var(--text-secondary); font-size: var(--fs-caption); overflow-wrap: anywhere; }
+.agent-gepa-error { color: var(--error); font-size: var(--fs-caption); overflow-wrap: anywhere; }
+.agent-gepa-report li { overflow-wrap: anywhere; }
 .agent-gepa-samples { display: grid; gap: 7px; margin: 14px 0; }
 .agent-gepa-samples > div { display: grid; grid-template-columns: 1fr auto; gap: 4px 10px; padding: 9px 10px; border: 1px solid var(--line-soft); border-radius: var(--radius-md); font-size: var(--fs-caption); }
 .agent-gepa-samples small { grid-column: 1 / -1; color: var(--text-secondary); }
-@media (max-width: 640px) { .agent-gepa-controls, .agent-gepa-score-grid { grid-template-columns: 1fr; } .agent-gepa-panel { padding: 18px; } }
 
 .knowledge-export-consent { display: flex; align-items: flex-start; gap: 8px; color: var(--text-secondary); font-size: var(--fs-caption); line-height: 1.5; }
 .knowledge-export-consent input { margin-top: 3px; accent-color: var(--accent); }

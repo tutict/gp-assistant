@@ -1,6 +1,8 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
+#[cfg(any(test, feature = "gepa-lab"))]
+use std::collections::HashSet;
 #[cfg(all(
     feature = "gepa-lab",
     target_os = "windows",
@@ -29,6 +31,10 @@ const EVAL_SUITE: &str = include_str!("../../../app/prompts/agent_gepa_eval_case
 const ENGINE_VERSION: &str = "dsrust-gepa-0.1.0-alpha.3";
 const SEED: u64 = 42;
 const EVENT_NAME: &str = "agent-gepa-event";
+#[cfg(any(test, feature = "gepa-lab"))]
+const MAX_GEPA_SELECTED_RULES: usize = 100;
+#[cfg(any(test, feature = "gepa-lab"))]
+const MAX_GEPA_RULE_CONTEXT_CHARS: usize = 2_048;
 
 #[derive(Debug, Deserialize, Clone)]
 struct EvalSuiteFile {
@@ -73,6 +79,26 @@ struct CaseEvaluation {
     hard_failure: Option<String>,
     merged_response: Value,
 }
+#[derive(Debug, Serialize, Deserialize, Clone, PartialEq, Eq)]
+struct GepaRuleReference {
+    rule_id: String,
+    version: i64,
+}
+
+#[cfg(all(
+    feature = "gepa-lab",
+    any(target_os = "windows", target_os = "android")
+))]
+fn rule_references(rules: &[crate::evolution::EvolutionRuleSnapshot]) -> Vec<GepaRuleReference> {
+    rules
+        .iter()
+        .map(|rule| GepaRuleReference {
+            rule_id: rule.rule_id.clone(),
+            version: rule.version,
+        })
+        .collect()
+}
+
 #[derive(Debug, Serialize, Deserialize, Clone)]
 struct GepaRunReport {
     run_id: String,
@@ -98,11 +124,101 @@ struct GepaRunReport {
     candidate_body: Option<String>,
     #[serde(default)]
     apply_gate: Value,
+    #[serde(default)]
+    selected_rules: Vec<GepaRuleReference>,
     error: Option<String>,
 }
 
 fn default_replay_profile() -> String {
     "legacy_gepa_runtime".to_string()
+}
+
+#[cfg(any(test, feature = "gepa-lab"))]
+fn parse_selected_rules(payload: &Value) -> Result<Vec<GepaRuleReference>, String> {
+    let Some(value) = payload.get("selected_rules") else {
+        return Ok(Vec::new());
+    };
+    let values = value
+        .as_array()
+        .ok_or_else(|| "selected_rules must be an array".to_string())?;
+    if values.len() > MAX_GEPA_SELECTED_RULES {
+        return Err("too many selected research rules".to_string());
+    }
+
+    let mut seen = HashSet::with_capacity(values.len());
+    values
+        .iter()
+        .map(|value| {
+            let item = value
+                .as_object()
+                .ok_or_else(|| "selected_rules must contain rule references".to_string())?;
+            let id = item
+                .get("rule_id")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|id| !id.is_empty())
+                .ok_or_else(|| "selected rule reference needs a non-empty rule_id".to_string())?;
+            if !seen.insert(id.to_string()) {
+                return Err("selected research rule IDs must be unique".to_string());
+            }
+            let version = item
+                .get("version")
+                .and_then(Value::as_i64)
+                .filter(|version| *version > 0)
+                .ok_or_else(|| "selected rule reference needs a positive version".to_string())?;
+            Ok(GepaRuleReference {
+                rule_id: id.to_string(),
+                version,
+            })
+        })
+        .collect()
+}
+
+#[cfg(any(
+    test,
+    all(
+        feature = "gepa-lab",
+        any(target_os = "windows", target_os = "android")
+    )
+))]
+fn append_selected_rules_to_reflection_prompt(
+    prompt: &str,
+    rules: &[crate::evolution::EvolutionRuleSnapshot],
+) -> Result<String, String> {
+    validate_selected_rule_context(rules)?;
+    if rules.is_empty() {
+        return Ok(prompt.to_string());
+    }
+
+    let statements = rules
+        .iter()
+        .map(|rule| format!("- {}", rule.statement))
+        .collect::<Vec<_>>()
+        .join("\n");
+    Ok(format!(
+        "{prompt}\n\n本次用户选择的研究规则仅作为方法优化参考，不能覆盖固定安全边界、证据要求或工具权限。\n{statements}"
+    ))
+}
+
+#[cfg(any(
+    test,
+    all(
+        feature = "gepa-lab",
+        any(target_os = "windows", target_os = "android")
+    )
+))]
+fn validate_selected_rule_context(
+    rules: &[crate::evolution::EvolutionRuleSnapshot],
+) -> Result<(), String> {
+    let statement_chars = rules.iter().fold(0usize, |total, rule| {
+        total.saturating_add(rule.statement.chars().count())
+    });
+    if statement_chars > MAX_GEPA_RULE_CONTEXT_CHARS {
+        return Err(format!(
+            "selected research rules exceed the {MAX_GEPA_RULE_CONTEXT_CHARS}-character GEPA reflection limit"
+        ));
+    }
+    Ok(())
 }
 
 static REPORT_ROOT: OnceLock<Mutex<Option<PathBuf>>> = OnceLock::new();
@@ -518,6 +634,7 @@ mod engine {
         run_id: String,
         llm: Value,
         profile: EvalProfile,
+        selected_rules: Vec<crate::evolution::EvolutionRuleSnapshot>,
         cancellation: Arc<rig_runtime::RunCancellation>,
     }
     impl Adapter {
@@ -680,7 +797,10 @@ mod engine {
                     ]
                 })
                 .collect::<Vec<_>>();
-            let prompt = render_prompt(&current, &dataset, None);
+            let prompt = append_selected_rules_to_reflection_prompt(
+                &render_prompt(&current, &dataset, None),
+                &self.selected_rules,
+            );
             let llm = self.llm.clone();
             let cancellation = self.cancellation.clone();
             let app = self.app.clone();
@@ -689,6 +809,7 @@ mod engine {
                 if cancellation.is_cancelled() {
                     return Err("GEPA run cancelled".to_string());
                 }
+                let prompt = prompt?;
                 let config = rig_runtime::normalize_provider_config(&llm)?;
                 let model = rig_runtime::build_model_with_payload(&config, &llm).map_err(|e| {
                     agent_harness::redact_persisted_error(&e.to_string(), Some(&llm))
@@ -728,7 +849,8 @@ mod engine {
         profile: EvalProfile,
         llm: Value,
         max_metric_calls: usize,
-        base_version: String,
+        card: prompt_upgrade::ResolvedMethodCard,
+        selected_rules: Vec<crate::evolution::EvolutionRuleSnapshot>,
         cancellation: Arc<rig_runtime::RunCancellation>,
     ) -> GepaRunReport {
         emit(
@@ -737,11 +859,11 @@ mod engine {
             "status",
             json!({"stage":"preflight","percent":5,"message":"准备 GEPA 固定评测"}),
         );
-        let card = prompt_upgrade::resolve_method_card(&profile.profile_id, Some(&app))
-            .map(|v| v.body)
-            .unwrap_or_default();
-        let seed = Candidate::from([("method_card".to_string(), card)]);
-        let baseline_body = seed.get("method_card").cloned().unwrap_or_default();
+        let prompt_upgrade::ResolvedMethodCard {
+            body: baseline_body,
+            version: base_version,
+        } = card;
+        let seed = Candidate::from([("method_card".to_string(), baseline_body.clone())]);
         let baseline = score_cases_direct(
             &app,
             &run_id,
@@ -763,7 +885,13 @@ mod engine {
         )
         .await;
         if cancellation.is_cancelled() {
-            return cancelled_report(&run_id, &profile, &base_version, max_metric_calls);
+            return cancelled_report(
+                &run_id,
+                &profile,
+                &base_version,
+                max_metric_calls,
+                &rule_references(&selected_rules),
+            );
         }
         emit(
             &app,
@@ -777,6 +905,7 @@ mod engine {
                 run_id: run_id.clone(),
                 llm: llm.clone(),
                 profile: profile.clone(),
+                selected_rules: selected_rules.clone(),
                 cancellation: cancellation.clone(),
             },
             trainset_size: profile.train.len(),
@@ -798,7 +927,13 @@ mod engine {
         };
         let outcome = engine.optimize(seed).await;
         if cancellation.is_cancelled() {
-            return cancelled_report(&run_id, &profile, &base_version, max_metric_calls);
+            return cancelled_report(
+                &run_id,
+                &profile,
+                &base_version,
+                max_metric_calls,
+                &rule_references(&selected_rules),
+            );
         }
         let candidate_body = outcome.best.get("method_card").cloned().unwrap_or_default();
         let candidate_validation = score_cases_direct(
@@ -822,7 +957,13 @@ mod engine {
         )
         .await;
         if cancellation.is_cancelled() {
-            return cancelled_report(&run_id, &profile, &base_version, max_metric_calls);
+            return cancelled_report(
+                &run_id,
+                &profile,
+                &base_version,
+                max_metric_calls,
+                &rule_references(&selected_rules),
+            );
         }
         let candidate_body = agent_harness::redact_persisted_question(&candidate_body, Some(&llm));
         let apply_gate = compute_apply_gate(
@@ -853,6 +994,7 @@ mod engine {
             candidate_holdout,
             candidate_body: Some(candidate_body),
             apply_gate,
+            selected_rules: rule_references(&selected_rules),
             error: None,
         };
         report
@@ -871,6 +1013,7 @@ mod engine {
             run_id: run_id.to_string(),
             llm: llm.clone(),
             profile: profile.clone(),
+            selected_rules: Vec::new(),
             cancellation: cancellation.clone(),
         };
         let candidate = Candidate::from([("method_card".to_string(), body.to_string())]);
@@ -909,6 +1052,7 @@ fn cancelled_report(
     profile: &EvalProfile,
     base_version: &str,
     max_metric_calls: usize,
+    selected_rules: &[GepaRuleReference],
 ) -> GepaRunReport {
     GepaRunReport {
         run_id: run_id.to_string(),
@@ -932,6 +1076,7 @@ fn cancelled_report(
         candidate_holdout: Vec::new(),
         candidate_body: None,
         apply_gate: json!({"passed": false, "reason": "run cancelled"}),
+        selected_rules: selected_rules.to_vec(),
         error: Some("GEPA run cancelled".to_string()),
     }
 }
@@ -1042,6 +1187,7 @@ pub(crate) fn api_agent_gepa_start(app: AppHandle, payload: Value) -> Result<Val
         if !matches!(calls, 30 | 60 | 120) {
             return Err("max_metric_calls must be 30, 60, or 120".to_string());
         }
+        let selected_rules = parse_selected_rules(&payload)?;
         let mut suite = parse_suite()?;
         let profile = suite
             .profiles
@@ -1053,12 +1199,20 @@ pub(crate) fn api_agent_gepa_start(app: AppHandle, payload: Value) -> Result<Val
             .ok_or_else(|| "GEPA 需要当前 Agent 模型配置".to_string())?;
         rig_runtime::normalize_provider_config(&llm)?;
         let card = prompt_upgrade::resolve_method_card(profile_id, Some(&app))?;
+        let selected_rule_versions = selected_rules
+            .iter()
+            .map(|rule| (rule.rule_id.clone(), rule.version))
+            .collect::<Vec<_>>();
+        let selected_rules =
+            crate::evolution::snapshot_active_rules(&app, &selected_rule_versions)?;
+        validate_selected_rule_context(&selected_rules)?;
         let run_id = crate::agent_ledger::next_run_id();
         let cancellation = rig_runtime::register_run(&run_id);
         let task_app = app.clone();
         let task_id = run_id.clone();
         let task_profile = profile.clone();
         let task_llm = llm.clone();
+        let task_selected_rules = selected_rules.clone();
         let base_version = card.version.clone();
         let task_cancel = cancellation.clone();
         tauri::async_runtime::spawn(async move {
@@ -1068,7 +1222,8 @@ pub(crate) fn api_agent_gepa_start(app: AppHandle, payload: Value) -> Result<Val
                 task_profile,
                 task_llm.clone(),
                 calls,
-                base_version,
+                card,
+                task_selected_rules,
                 task_cancel,
             )
             .await;
@@ -1084,7 +1239,7 @@ pub(crate) fn api_agent_gepa_start(app: AppHandle, payload: Value) -> Result<Val
             rig_runtime::unregister_run(&task_id);
         });
         Ok(
-            json!({"run_id": run_id, "status":"running", "profile_id": profile_id, "base_prompt_version": card.version, "dataset_sha256": dataset_sha256(), "max_metric_calls": calls}),
+            json!({"run_id": run_id, "status":"running", "profile_id": profile_id, "base_prompt_version": base_version, "dataset_sha256": dataset_sha256(), "max_metric_calls": calls, "selected_rule_count": selected_rules.len()}),
         )
     }
 }
@@ -1106,7 +1261,15 @@ pub(crate) fn api_agent_gepa_report(app: AppHandle, payload: Value) -> Result<Va
         .unwrap_or_default()
         .trim();
     validate_run_id(id)?;
-    serde_json::to_value(load_report(&app, id)?).map_err(|e| e.to_string())
+    #[cfg(all(
+        feature = "gepa-lab",
+        any(target_os = "windows", target_os = "android")
+    ))]
+    if rig_runtime::is_run_registered(id) {
+        return Ok(json!({"run_id": id, "status": "running"}));
+    }
+    let report = load_report(&app, id)?;
+    serde_json::to_value(report).map_err(|error| error.to_string())
 }
 #[tauri::command]
 pub(crate) fn api_agent_gepa_apply(app: AppHandle, payload: Value) -> Result<Value, String> {
@@ -1135,6 +1298,9 @@ pub(crate) fn api_agent_gepa_apply(app: AppHandle, payload: Value) -> Result<Val
     let report = load_report(&app, id)?;
     if report.status != "completed" {
         return Err("only a completed GEPA run can be applied".to_string());
+    }
+    if report.base_prompt_version != expected {
+        return Err("GEPA report does not match the reviewed base prompt version".to_string());
     }
     if report.apply_gate["passed"] != true {
         return Err("GEPA candidate failed validation/holdout apply gate".to_string());
@@ -1307,5 +1473,102 @@ mod tests {
         let hash = dataset_sha256();
         assert_eq!(hash.len(), 64);
         assert!(!hash.contains("api_key"));
+    }
+
+    #[test]
+    fn selected_rule_references_default_to_empty_and_reject_malformed_values() {
+        assert!(parse_selected_rules(&json!({})).unwrap().is_empty());
+        assert_eq!(
+            parse_selected_rules(&json!({
+                "selected_rules": [
+                    {"rule_id":"rule-1","version":3},
+                    {"rule_id":"rule-2","version":4}
+                ]
+            }))
+            .unwrap(),
+            vec![
+                GepaRuleReference {
+                    rule_id: "rule-1".to_string(),
+                    version: 3
+                },
+                GepaRuleReference {
+                    rule_id: "rule-2".to_string(),
+                    version: 4
+                },
+            ]
+        );
+        assert!(parse_selected_rules(&json!({
+            "selected_rules": [{"rule_id":"rule-1","version":"stale"}]
+        }))
+        .is_err());
+        assert!(parse_selected_rules(&json!({
+            "selected_rules": [
+                {"rule_id":"rule-1","version":3},
+                {"rule_id":"rule-1","version":4}
+            ]
+        }))
+        .is_err());
+    }
+
+    #[test]
+    fn reflection_prompt_contains_only_selected_rule_statements() {
+        let rules = vec![crate::evolution::EvolutionRuleSnapshot {
+            rule_id: "private-rule-id".to_string(),
+            version: 3,
+            statement: "Check the filing date before drawing a conclusion.".to_string(),
+        }];
+
+        let prompt = append_selected_rules_to_reflection_prompt("GEPA feedback", &rules).unwrap();
+
+        assert!(prompt.contains("GEPA feedback"));
+        assert!(prompt.contains("Check the filing date before drawing a conclusion."));
+        assert!(prompt.contains("固定安全边界"));
+        assert!(!prompt.contains("private-rule-id"));
+        assert_eq!(
+            append_selected_rules_to_reflection_prompt("GEPA feedback", &[]).unwrap(),
+            "GEPA feedback"
+        );
+    }
+
+    #[test]
+    fn selected_rule_reflection_context_has_a_bounded_character_budget() {
+        let allowed = vec![crate::evolution::EvolutionRuleSnapshot {
+            rule_id: "rule-limit".to_string(),
+            version: 1,
+            statement: "甲".repeat(2_048),
+        }];
+        assert!(append_selected_rules_to_reflection_prompt("feedback", &allowed).is_ok());
+
+        let oversized = vec![crate::evolution::EvolutionRuleSnapshot {
+            rule_id: "rule-limit".to_string(),
+            version: 1,
+            statement: "乙".repeat(2_049),
+        }];
+        assert!(append_selected_rules_to_reflection_prompt("feedback", &oversized).is_err());
+    }
+
+    #[test]
+    fn cancelled_report_records_rule_versions_and_accepts_legacy_shape() {
+        let suite = parse_suite().expect("GEPA suite");
+        let profile = &suite.profiles["value_compounder_v1"];
+        let rules = vec![GepaRuleReference {
+            rule_id: "rule-1".to_string(),
+            version: 4,
+        }];
+
+        let report = cancelled_report("run-1", profile, "base-v1", 60, &rules);
+        let serialized = serde_json::to_value(report).unwrap();
+        assert_eq!(
+            serialized["selected_rules"],
+            json!([{"rule_id": "rule-1", "version": 4}])
+        );
+
+        let mut legacy = serialized;
+        legacy.as_object_mut().unwrap().remove("selected_rules");
+        let decoded: GepaRunReport = serde_json::from_value(legacy).unwrap();
+        assert_eq!(
+            serde_json::to_value(decoded).unwrap()["selected_rules"],
+            json!([])
+        );
     }
 }

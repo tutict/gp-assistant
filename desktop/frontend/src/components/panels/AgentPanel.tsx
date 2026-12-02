@@ -6,7 +6,6 @@ import { activeLlmProvider, buildLlmConfig, normalizeAgentResult, normalizeAgent
 import { boundedAgentRunId, buildAgentStreamPayload, MAX_AGENT_MESSAGE_CHARS } from "../../lib/agent";
 import { awaitAgentHistory, hydrateAgentHistory, type AgentHistoryResultCache } from "../../lib/agentHistoryHydration";
 import { deleteAgentConversationRuns, type AgentRunDetail } from "../../lib/agentRuns";
-import { GepaLabPanel } from "./GepaLabPanel";
 import { useWorkspaceState, useWorkspaceStore, useWorkspaceStatus, useWorkspaceCredentialsReady, WorkspaceSaveStatus } from "../../hooks/useWorkspace";
 import { useLocalStorage } from "../../hooks/useLocalStorage";
 import { useMobileComposer } from "../../hooks/useMobileComposer";
@@ -122,8 +121,6 @@ export function AgentPanel({ llmSettings, onLlmSettingsChange, watchlist, onWatc
   const [runningConversationIds, setRunningConversationIds] = useState<string[]>([]);
   const [pendingDeleteId, setPendingDeleteId] = useState<string | null>(null);
   const [replayOpen, setReplayOpen] = useState(false);
-  const [gepaEnabled, setGepaEnabled] = useState(false);
-  const [gepaOpen, setGepaOpen] = useState(false);
   const [evolutionReview, setEvolutionReview] = useState<EvolutionReview>();
   const [evolutionReviewLoading, setEvolutionReviewLoading] = useState(false);
   const [replayRunId, setReplayRunId] = useState<string>();
@@ -456,11 +453,6 @@ export function AgentPanel({ llmSettings, onLlmSettingsChange, watchlist, onWatc
 
   const closeRunReplay = useCallback(() => setReplayOpen(false), []);
 
-  const openGepaFromHistory = useCallback(() => {
-    closeRunReplay();
-    setGepaOpen(true);
-  }, [closeRunReplay]);
-  const closeGepa = useCallback(() => setGepaOpen(false), []);
 
   const cancelActiveRun = useCallback(() => {
     const conversationId = activeConversation?.id;
@@ -868,19 +860,12 @@ export function AgentPanel({ llmSettings, onLlmSettingsChange, watchlist, onWatc
           finishedRunId={finishedRunId}
           finishedRunConversationId={finishedRunConversationId}
           ledgerRevision={ledgerRevision}
-          gepaEnabled={gepaEnabled}
-          onOpenGepa={openGepaFromHistory}
-           onReviewRun={openEvolutionReviewDetail}
+          llm={activeLlmConfig}
+          onReviewRun={openEvolutionReviewDetail}
           returnFocusElement={replayTriggerRef.current}
           watchlist={watchlist}
           onToggleWatchlist={toggleWatchlist}
           onClose={closeRunReplay}
-        />
-        <GepaLabPanel
-          llm={activeLlmConfig}
-          open={gepaOpen}
-          onClose={closeGepa}
-          onAvailabilityChange={setGepaEnabled}
         />
         {evolutionReviewLoading && <div className="evolution-review-loading" role="status">正在生成研究复盘…</div>}
         {evolutionReview && <EvolutionReviewCard review={evolutionReview} llm={activeLlmConfig} onClose={() => setEvolutionReview(undefined)} />}

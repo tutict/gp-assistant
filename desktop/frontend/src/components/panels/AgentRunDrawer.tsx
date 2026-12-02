@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type KeyboardEvent } from "react";
-import { ArrowLeft, CircleCheck, CircleHelp, CircleX, FlaskConical, History, LoaderCircle, X } from "lucide-react";
+import { ArrowLeft, CircleCheck, CircleHelp, CircleX, History, LoaderCircle, X } from "lucide-react";
 import {
   getAgentRun,
   getAgentRunMetrics,
@@ -12,10 +12,10 @@ import {
   type AgentRunSummary,
   type PromptOverlayStatus,
 } from "../../lib/agentRuns";
-import type { AgentStreamEvent, StockRowView, WatchlistItem } from "../../types";
+import type { AgentStreamEvent, LlmClientConfig, StockRowView, WatchlistItem } from "../../types";
 import { IconButton } from "../ui/IconButton";
 import { AGENT_RESULT_UNAVAILABLE_TEXT, AgentResultView } from "./AgentResultView";
-import { EvolutionProfileContent } from "./EvolutionProfilePanel";
+import { ResearchMethodWorkbench } from "./ResearchMethodWorkbench";
 
 export interface AgentRunDrawerProps {
   open: boolean;
@@ -25,12 +25,11 @@ export interface AgentRunDrawerProps {
   finishedRunId?: string;
   finishedRunConversationId?: string;
   ledgerRevision?: number;
-  gepaEnabled: boolean;
+  llm?: LlmClientConfig;
   returnFocusElement?: HTMLElement | null;
   watchlist: WatchlistItem[];
   onToggleWatchlist: (item: StockRowView) => void;
   onClose: () => void;
-  onOpenGepa: () => void;
   onReviewRun?: (detail: AgentRunDetail) => void;
 }
 
@@ -55,6 +54,7 @@ const FOCUSABLE_SELECTOR = [
   "input:not([disabled])",
   "select:not([disabled])",
   "textarea:not([disabled])",
+  "details > summary:first-of-type",
   "[tabindex]:not([tabindex='-1'])",
 ].join(",");
 
@@ -252,15 +252,15 @@ export function AgentRunDrawer({
   finishedRunId,
   finishedRunConversationId,
   ledgerRevision = 0,
-  gepaEnabled,
+  llm,
   returnFocusElement,
   watchlist,
   onToggleWatchlist,
   onClose,
-  onOpenGepa,
   onReviewRun = () => undefined,
 }: AgentRunDrawerProps) {
-  const [reviewTab, setReviewTab] = useState<"runs" | "profile">(initialTab || "runs");
+  const [reviewTab, setReviewTab] = useState<"runs" | "profile">(initialRunId ? "runs" : initialTab || "runs");
+  const [methodsOpened, setMethodsOpened] = useState(open && reviewTab === "profile");
   const [view, setView] = useState<DrawerView>("list");
   const [scope, setScope] = useState<RunScope>("current");
   const [runs, setRuns] = useState<AgentRunSummary[]>([]);
@@ -442,6 +442,7 @@ export function AgentRunDrawer({
     if (!isOpening && !changedInitialRun) return;
     const nextTab = initialRunId ? "runs" : (initialTab || "runs");
     setReviewTab(nextTab);
+    if (nextTab === "profile") setMethodsOpened(true);
     if (initialRunId) {
       cancelListRequest();
       detailIntentRef.current = true;
@@ -548,6 +549,7 @@ export function AgentRunDrawer({
 
   const selectReviewTab = (nextTab: "runs" | "profile") => {
     setReviewTab(nextTab);
+    if (nextTab === "profile") setMethodsOpened(true);
     if (nextTab === "runs" && listState === "idle") loadList(scope, activeConversationId);
   };
 
@@ -615,7 +617,10 @@ export function AgentRunDrawer({
     if (event.key !== "Tab") return;
 
     const focusableElements = Array.from(event.currentTarget.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR))
-      .filter((element) => element.getAttribute("aria-hidden") !== "true");
+      .filter((element) =>
+        element.getAttribute("tabindex") !== "-1"
+        && element.getAttribute("aria-hidden") !== "true"
+        && !element.closest?.("[hidden], details:not([open]) > :not(summary)"));
     if (!focusableElements.length) {
       event.preventDefault();
       return;
@@ -635,7 +640,7 @@ export function AgentRunDrawer({
     firstElement.focus();
   };
 
-  if (!open) return null;
+  if (!open && !methodsOpened) return null;
 
   return (
     <aside
@@ -644,6 +649,7 @@ export function AgentRunDrawer({
       role="dialog"
       aria-modal={true}
       aria-label="复盘"
+      hidden={!open}
       onKeyDown={handleKeyDown}
     >
       <header className="agent-run-drawer-header">
@@ -653,7 +659,7 @@ export function AgentRunDrawer({
         </div>
         <div className="agent-review-tabs" role="tablist" aria-label="复盘模块">
           <button ref={runsReviewTabRef} id="agent-review-runs-tab" type="button" role="tab" aria-controls="agent-review-runs" tabIndex={reviewTab === "runs" ? 0 : -1} aria-selected={reviewTab === "runs"} onClick={() => selectReviewTab("runs")} onKeyDown={(event) => handleReviewTabKeyDown(event, "runs")}>运行记录</button>
-          <button ref={profileReviewTabRef} id="agent-review-profile-tab" type="button" role="tab" aria-controls="agent-review-profile" tabIndex={reviewTab === "profile" ? 0 : -1} aria-selected={reviewTab === "profile"} onClick={() => selectReviewTab("profile")} onKeyDown={(event) => handleReviewTabKeyDown(event, "profile")}>研究画像</button>
+          <button ref={profileReviewTabRef} id="agent-review-profile-tab" type="button" role="tab" aria-controls="agent-review-profile" tabIndex={reviewTab === "profile" ? 0 : -1} aria-selected={reviewTab === "profile"} onClick={() => selectReviewTab("profile")} onKeyDown={(event) => handleReviewTabKeyDown(event, "profile")}>研究方法</button>
         </div>
         {reviewTab === "runs" && view === "detail" && (
           <IconButton
@@ -662,17 +668,6 @@ export function AgentRunDrawer({
             label="返回运行列表"
             onClick={returnToList}
           />
-        )}
-        {reviewTab === "runs" && gepaEnabled && (
-          <button
-            type="button"
-            className="agent-gepa-trigger"
-            aria-label="GEPA 提示词实验"
-            title="GEPA 提示词实验"
-            onClick={onOpenGepa}
-          >
-            <FlaskConical size={16} aria-hidden="true" /> GEPA 实验
-          </button>
         )}
         <div ref={closeControlRef} className="agent-run-drawer-close-control">
           <IconButton
@@ -721,7 +716,11 @@ export function AgentRunDrawer({
           </div>
         </details>
       )}
-      {reviewTab === "profile" ? <div id="agent-review-profile" role="tabpanel" aria-labelledby="agent-review-profile-tab"><EvolutionProfileContent embedded /></div> : <div id="agent-review-runs" role="tabpanel" aria-labelledby="agent-review-runs-tab" className="agent-review-run-panel">{view === "list" ? (
+      <div id="agent-review-profile" role="tabpanel" aria-labelledby="agent-review-profile-tab" hidden={reviewTab !== "profile"}>
+        {methodsOpened && <ResearchMethodWorkbench llm={llm} visible={open && reviewTab === "profile"} />}
+      </div>
+      <div id="agent-review-runs" role="tabpanel" aria-labelledby="agent-review-runs-tab" className="agent-review-run-panel" hidden={reviewTab !== "runs"}>
+      {open && reviewTab === "runs" && (view === "list" ? (
         <RunList
           activeConversationId={activeConversationId}
           error={listError}
@@ -741,9 +740,9 @@ export function AgentRunDrawer({
           watchlist={watchlist}
           onRetry={retryDetail}
           onToggleWatchlist={onToggleWatchlist}
-           onReviewRun={onReviewRun}
+          onReviewRun={onReviewRun}
         />
-      )}</div>}
+      ))}</div>
     </aside>
   );
 }

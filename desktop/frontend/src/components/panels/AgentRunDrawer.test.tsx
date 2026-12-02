@@ -12,6 +12,18 @@ const agentRunMocks = vi.hoisted(() => ({
 }));
 
 vi.mock("../../lib/agentRuns", () => agentRunMocks);
+vi.mock("../../lib/gepaLab", () => ({
+  gepaLabAvailable: () => true,
+  getGepaStatus: async () => ({ enabled: true }),
+  startGepaRun: async () => ({ run_id: "gepa-drawer-run" }),
+  getGepaReport: async () => ({
+    run_id: "gepa-drawer-run", status: "completed", profile_id: "value_compounder_v1",
+    base_prompt_version: "base-v1", eval_suite_version: "suite-v1",
+    engine_version: "engine-v1", dataset_sha256: "fixture", seed: 42, max_metric_calls: 60,
+    candidate_body: "抽屉关闭期间完成的候选",
+  }),
+  listenGepaEvents: async () => undefined,
+}));
 vi.mock("../../lib/evolution", () => ({
   deleteEvolutionRule: vi.fn(),
   editEvolutionRule: vi.fn(),
@@ -29,9 +41,7 @@ const renderers = new Set<ReactTestRenderer>();
 
 const baseProps = {
   activeConversationId: "conversation-1",
-  gepaEnabled: false,
   onClose: vi.fn(),
-  onOpenGepa: vi.fn(),
   onToggleWatchlist: vi.fn(),
   watchlist: [],
 };
@@ -219,7 +229,6 @@ beforeEach(() => {
   agentRunMocks.listAgentRuns.mockReset();
   agentRunMocks.revertPromptOverlay.mockReset();
   baseProps.onClose.mockReset();
-  baseProps.onOpenGepa.mockReset();
   baseProps.onToggleWatchlist.mockReset();
 });
 
@@ -235,27 +244,40 @@ afterEach(async () => {
 });
 
 describe("AgentRunDrawer list", () => {
-  it("opens on the selected review tab", async () => {
+  it("opens on the selected research method tab", async () => {
     const renderer = await renderDrawer({ open: true, initialTab: "profile" });
     expect(renderedText(renderer)).toContain("研究画像");
     const selectedTab = renderer.root.findAllByProps({ role: "tab", "aria-selected": true })[0];
-    expect(selectedTab.children).toContain("研究画像");
+    expect(selectedTab.children).toContain("研究方法");
+    expect(renderedText(renderer)).toContain("基础研究方法");
     expect(agentRunMocks.listAgentRuns).not.toHaveBeenCalled();
     expect(agentRunMocks.getAgentRunMetrics).not.toHaveBeenCalled();
   });
-  it("opens GEPA from the run history header when enabled", async () => {
-    const onOpenGepa = vi.fn();
-    const renderer = await renderDrawer({
-      open: true,
-      ...({ gepaEnabled: true, onOpenGepa } as Partial<React.ComponentProps<typeof AgentRunDrawer>>),
-    });
-
-    const trigger = buttonWithText(renderer, "GEPA 实验");
+  it("opens GEPA in the research method tab without closing the drawer", async () => {
+    const renderer = await renderDrawer({ open: true });
+    const methods = renderer.root.findByProps({ id: "agent-review-profile-tab" });
     await act(async () => {
-      trigger.props.onClick();
+      methods.props.onClick();
     });
+    expect(renderer.root.findAllByProps({ role: "dialog" })).toHaveLength(1);
+    expect(renderedText(renderer)).toContain("开始 GEPA 实验");
+    expect(renderedText(renderer)).toContain("开启研究教练");
+  });
+  it("recovers a GEPA report when switching tabs and closing the drawer mid-run", async () => {
+    vi.useFakeTimers();
+    try {
+      const llm = { model: "test-model", credential_ref: "test-provider" };
+      const renderer = await renderDrawer({ open: true, initialTab: "profile", llm });
+      await act(async () => buttonWithText(renderer, "开始 GEPA 实验").props.onClick());
+      await act(async () => renderer.root.findByProps({ id: "agent-review-runs-tab" }).props.onClick());
+      await act(async () => renderer.update(<AgentRunDrawer {...baseProps} open={false} llm={llm} />));
+      await act(async () => { await vi.advanceTimersByTimeAsync(1_500); });
+      await act(async () => renderer.update(<AgentRunDrawer {...baseProps} open llm={llm} initialTab="profile" />));
 
-    expect(onOpenGepa).toHaveBeenCalledTimes(1);
+      expect(renderedText(renderer)).toContain("抽屉关闭期间完成的候选");
+    } finally {
+      vi.useRealTimers();
+    }
   });
   it("renders scope-specific quality metrics without leaking the other scope", async () => {
     const quality = (sampleSize: number): AgentRunMetrics => ({

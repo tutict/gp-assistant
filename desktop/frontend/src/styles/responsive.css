@@ -683,6 +683,20 @@
     padding-top: max(7px, var(--safe-top));
     padding-right: max(10px, var(--safe-right));
   }
+  .agent-review-tabs button,
+  .research-method-workbench :is(button, select, summary),
+  .research-method-workbench .research-method-check {
+    min-height: var(--touch-primary);
+  }
+  .research-method-workbench summary {
+    align-content: center;
+  }
+  .research-method-workbench {
+    padding-bottom: calc(16px + var(--safe-bottom));
+  }
+  .research-method-workbench .agent-gepa-controls {
+    grid-template-columns: minmax(0, 1fr);
+  }
   .agent-run-list,
 .agent-run-detail {
     padding-bottom: calc(12px + var(--safe-bottom));

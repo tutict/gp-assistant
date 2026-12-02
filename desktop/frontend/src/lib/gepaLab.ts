@@ -22,7 +22,23 @@ export interface GepaRunReport {
   candidate_validation?: Array<GepaCaseSummary>;
   candidate_holdout?: Array<GepaCaseSummary>;
   candidate_body?: string | null;
+  apply_gate?: {
+    passed?: boolean;
+    validation_non_regression?: boolean;
+    holdout_non_regression?: boolean;
+    hard_failures?: number;
+  } | null;
+  selected_rules?: GepaRuleReference[];
   error?: string | null;
+}
+
+export interface GepaRuleReference {
+  rule_id: string;
+  version: number;
+}
+
+export interface NormalizedGepaRunReport extends GepaRunReport {
+  selected_rules: GepaRuleReference[];
 }
 
 export interface GepaCaseSummary {
@@ -54,20 +70,35 @@ export function gepaLabAvailable(): boolean {
   return isTauriRuntime();
 }
 
-export async function getGepaStatus(): Promise<{ enabled: boolean; engine_version?: string }> {
+export async function getGepaStatus(): Promise<{ enabled: boolean; compiled?: boolean; engine_version?: string }> {
   return getJson("/api/agent/gepa/status");
 }
 
-export async function startGepaRun(llm: LlmClientConfig, profileId: string, maxMetricCalls: number): Promise<{ run_id: string; status: string; profile_id: string; base_prompt_version: string; dataset_sha256: string }> {
-  return postJson("/api/agent/gepa/start", { llm, profile_id: profileId, max_metric_calls: maxMetricCalls });
+export async function startGepaRun(
+  llm: LlmClientConfig,
+  profileId: string,
+  maxMetricCalls: number,
+  selectedRules: readonly GepaRuleReference[],
+): Promise<{ run_id: string; status: string; profile_id: string; base_prompt_version: string; dataset_sha256: string }> {
+  return postJson("/api/agent/gepa/start", {
+    llm,
+    profile_id: profileId,
+    max_metric_calls: maxMetricCalls,
+    selected_rules: selectedRules,
+  });
 }
 
 export async function cancelGepaRun(runId: string): Promise<{ run_id: string; cancelled: boolean }> {
   return postJson("/api/agent/gepa/cancel", { run_id: runId });
 }
 
-export async function getGepaReport(runId: string): Promise<GepaRunReport> {
-  return postJson("/api/agent/gepa/report", { run_id: runId });
+type GepaReportState =
+  | { run_id: string; status: "running" }
+  | (GepaRunReport & { status: "completed" | "cancelled" | "failed" });
+
+export async function getGepaReport(runId: string) {
+  const report = await postJson<GepaReportState>("/api/agent/gepa/report", { run_id: runId });
+  return report.status === "running" ? report : normalizeGepaRunReport(report);
 }
 
 export async function applyGepaRun(runId: string, expectedBasePromptVersion: string): Promise<Record<string, unknown>> {
@@ -79,6 +110,18 @@ export async function listenGepaEvents(handler: (event: GepaEvent) => void): Pro
   if (!listen) return undefined;
   return listen("agent-gepa-event", (event) => {
     const payload = event && typeof event === "object" && "payload" in event ? (event as { payload?: unknown }).payload : event;
-    if (payload && typeof payload === "object") handler(payload as GepaEvent);
+    if (payload && typeof payload === "object") {
+      const gepaEvent = payload as GepaEvent;
+      handler(gepaEvent.report
+        ? { ...gepaEvent, report: normalizeGepaRunReport(gepaEvent.report) }
+        : gepaEvent);
+    }
   });
+}
+
+function normalizeGepaRunReport<Report extends GepaRunReport>(report: Report): Report & NormalizedGepaRunReport {
+  return {
+    ...report,
+    selected_rules: report.selected_rules || [],
+  };
 }
