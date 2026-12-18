@@ -1,0 +1,111 @@
+{
+  "browser": "156.0.8078.4",
+  "legacyScreenshot": "",
+  "resultScroll": {
+    "x": 0,
+    "y": 9,
+    "expectedY": 8.796875
+  },
+  "frozenChrome": [
+    {
+      "selector": ".app-header",
+      "found": true,
+      "frozen": true,
+      "computedPosition": "sticky",
+      "original": {
+        "position": "",
+        "positionPriority": "",
+        "top": "",
+        "topPriority": ""
+      }
+    },
+    {
+      "selector": ".sidebar",
+      "found": true,
+      "frozen": false,
+      "computedPosition": "fixed",
+      "original": {
+        "position": "",
+        "positionPriority": "",
+        "top": "",
+        "topPriority": ""
+      }
+    }
+  ],
+  "beforeCapture": {
+    "scroll": {
+      "x": 0,
+      "y": 9
+    },
+    "viewport": {
+      "width": 390,
+      "height": 844,
+      "dpr": 3
+    },
+    "document": {
+      "width": 390,
+      "height": 1650
+    },
+    "heading": {
+      "x": 20,
+      "y": 71.796875,
+      "width": 64,
+      "height": 22.390625,
+      "top": 71.796875,
+      "right": 84,
+      "bottom": 94.1875,
+      "left": 20
+    },
+    "header": {
+      "x": 0,
+      "y": 0,
+      "width": 390,
+      "height": 49,
+      "top": 0,
+      "right": 390,
+      "bottom": 49,
+      "left": 0
+    },
+    "focusedElement": "BUTTON",
+    "locale": "zh-CN",
+    "reducedMotion": true
+  },
+  "afterCapture": {
+    "scroll": {
+      "x": 0,
+      "y": 9
+    },
+    "viewport": {
+      "width": 390,
+      "height": 844,
+      "dpr": 3
+    },
+    "document": {
+      "width": 390,
+      "height": 1650
+    },
+    "heading": {
+      "x": 20,
+      "y": 71.796875,
+      "width": 64,
+      "height": 22.390625,
+      "top": 71.796875,
+      "right": 84,
+      "bottom": 94.1875,
+      "left": 20
+    },
+    "header": {
+      "x": 0,
+      "y": 0,
+      "width": 390,
+      "height": 49,
+      "top": 0,
+      "right": 390,
+      "bottom": 49,
+      "left": 0
+    },
+    "focusedElement": "BUTTON",
+    "locale": "zh-CN",
+    "reducedMotion": true
+  }
+}

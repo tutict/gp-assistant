@@ -1018,11 +1018,14 @@ export async function installFixedResearchClock(page) {
 }
 
 export async function disableResearchMotion(page) {
+  // JS scrollIntoView animations can outlast the CSS transitions in the reading pane.
+  await page.emulateMedia({ reducedMotion: "reduce" });
   await page.addStyleTag({
     content: `
       *, *::before, *::after {
         animation: none !important;
         transition: none !important;
+        scroll-behavior: auto !important;
         caret-color: transparent !important;
       }
     `,
@@ -1891,7 +1894,19 @@ async function captureBacktestPageBaselines(browser, targetRoot) {
 }
 
 function backtestPageReport(backtestPageBaselines) {
-  if (stableReport) return { backtestPageBaselines };
+  if (stableReport) {
+    return {
+      backtestPageBaselines: backtestPageBaselines.map((entry) => ({
+        ...entry,
+        baselines: Object.fromEntries(
+          Object.entries(entry.baselines).map(([name, baseline]) => {
+            const { path: _localPath, ...portableBaseline } = baseline;
+            return [name, portableBaseline];
+          }),
+        ),
+      })),
+    };
+  }
   return { baseUrl, generatedAt: new Date().toISOString(), backtestPageBaselines };
 }
 

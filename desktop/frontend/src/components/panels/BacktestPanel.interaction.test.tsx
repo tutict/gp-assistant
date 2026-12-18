@@ -19,7 +19,7 @@ const { getJsonMock, postJsonMock } = vi.hoisted(() => ({ getJsonMock: vi.fn(), 
 
 vi.mock("../../lib/tauri", () => ({ getJson: getJsonMock, postJson: postJsonMock }));
 
-import { BacktestPanel } from "./BacktestPanel";
+import { BacktestPanel, BacktestResultView } from "./BacktestPanel";
 
 const criteria: FilterCriteria = {
   includeSt: false,
@@ -151,7 +151,9 @@ describe("BacktestPanel interactions", () => {
     await act(async () => { renderer = create(<BacktestPanel criteria={criteria} watchlist={watchlist} />); });
     await act(async () => { await runButton(renderer).props.onClick(); });
     expect(renderer.root.findAllByProps({ className: "backtest-parameter-disclosure" })).toHaveLength(0);
-    expect(renderer.root.findByProps({ className: "backtest-parameter-groups" })).toBeTruthy();
+    expect(renderer.root.findByProps({ className: "backtest-parameter-groups" }).props.hidden).toBe(true);
+    await act(async () => renderer.root.findByProps({ className: "backtest-parameter-toggle" }).props.onClick());
+    expect(renderer.root.findByProps({ className: "backtest-parameter-groups" }).props.hidden).toBe(false);
     await act(async () => renderer.root.findByProps({id:"btCostBps"}).props.onChange({target:{value:"25"}}));
     expect(textContent(renderer)).toContain("参数已修改，结果待更新");
     expect(textContent(renderer)).toContain("重新回测");
@@ -167,6 +169,10 @@ describe("BacktestPanel interactions", () => {
     await act(async () => renderer.root.findAllByProps({role:"tab"})[1].props.onClick());
     expect(renderer.root.findAllByProps({role:"tabpanel"}).filter(node=>!node.props.hidden)).toHaveLength(1);
     expect(renderer.root.findAllByProps({role:"tab"})[1].props["aria-selected"]).toBe(true);
+    await act(async () => renderer.root.findByProps({ role: "tab", children: "验证明细" }).props.onClick());
+    const validation = renderer.root.findByProps({ role: "tabpanel", hidden: false });
+    expect(validation.findByProps({ children: "本次回测没有发布门槛或逐折验证数据。" })).toBeTruthy();
+    expect(renderer.root.findByProps({ className: "backtest-overview" }).props.hidden).toBe(true);
     await act(async () => renderer.unmount());
   });
   beforeEach(() => {
@@ -186,6 +192,53 @@ describe("BacktestPanel interactions", () => {
     getJsonMock.mockReset();
     postJsonMock.mockReset();
     vi.unstubAllGlobals();
+  });
+
+  it("inspects normalized curve values by date with the keyboard and touch, without filling gaps", async () => {
+    const curves = {
+      ...result,
+      equity_curve: [
+        { date: "2026-07-15", equity: 200 },
+        { date: "2026-07-16", equity: 210 },
+        { date: "2026-07-17", equity: 220 },
+      ],
+      benchmark_curve: [
+        { date: "2026-07-15", equity: 50 },
+        { date: "2026-07-17", equity: 49 },
+      ],
+    };
+    let renderer!: ReactTestRenderer;
+    await act(async () => { renderer = create(<BacktestResultView result={curves} watchlist={watchlist} />); });
+    const plot = renderer.root.findByProps({ className: "equity-chart-plot" });
+    const tooltip = () => plot.findByProps({ role: "tooltip" });
+    const press = async (key: string) => {
+      await act(async () => plot.props.onKeyDown({ key, preventDefault: vi.fn() }));
+    };
+
+    await act(async () => plot.props.onFocus());
+    expect(plot.props["aria-describedby"]).toBe(tooltip().props.id);
+    expect(tooltip().findByType("strong").children).toContain("2026-07-17");
+    expect(tooltip().findAllByType("b").map(node => node.children.join(""))).toEqual(["110.00", "98.00"]);
+    await press("ArrowLeft");
+    expect(tooltip().findByType("strong").children).toContain("2026-07-16");
+    expect(tooltip().findAllByType("b").map(node => node.children.join(""))).toEqual(["105.00", "--"]);
+    await press("Home");
+    expect(tooltip().findByType("strong").children).toContain("2026-07-15");
+    await press("End");
+    expect(tooltip().findByType("strong").children).toContain("2026-07-17");
+    await press("Escape");
+    expect(plot.findAllByProps({ role: "tooltip" })).toHaveLength(0);
+    expect(plot.props["aria-describedby"]).toBeUndefined();
+
+    await act(async () => plot.props.onPointerDown({
+      clientX: 175,
+      currentTarget: { getBoundingClientRect: () => ({ left: 25, width: 300 }) },
+    }));
+    await act(async () => plot.props.onPointerLeave({ pointerType: "touch" }));
+    expect(tooltip().findByType("strong").children).toContain("2026-07-16");
+    await act(async () => plot.props.onBlur());
+    expect(plot.findAllByProps({ role: "tooltip" })).toHaveLength(0);
+    await act(async () => renderer.unmount());
   });
 
   it("fills missing volatility stock names from stock detail lookup", async () => {

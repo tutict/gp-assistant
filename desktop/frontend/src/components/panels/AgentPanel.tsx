@@ -1,4 +1,4 @@
-import { FileSearch, History, LoaderCircle, Menu, PanelLeftClose, PanelLeftOpen, Plus, RefreshCw, Search, Send, Square, Trash2 } from "lucide-react";
+import { ArrowUpRight, FileSearch, History, LoaderCircle, Menu, PanelLeftClose, PanelLeftOpen, Plus, RefreshCw, Search, Send, Settings2, Square, Trash2 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { AgentResult, AgentStreamEvent, LlmSettings, StockRowView, WatchlistItem } from "../../types";
 import { buildTauriAgentPayload, getTauriInvoke, getTauriListen, isTauriRuntime } from "../../lib/tauri";
@@ -9,6 +9,7 @@ import { deleteAgentConversationRuns, type AgentRunDetail } from "../../lib/agen
 import { useWorkspaceState, useWorkspaceStore, useWorkspaceStatus, useWorkspaceCredentialsReady, WorkspaceSaveStatus } from "../../hooks/useWorkspace";
 import { useLocalStorage } from "../../hooks/useLocalStorage";
 import { useMobileComposer } from "../../hooks/useMobileComposer";
+import { AgentMarkdown } from "./AgentMarkdown";
 import { AgentResultView } from "./AgentResultView";
 import { AgentRunDrawer } from "./AgentRunDrawer";
 import { LlmSettingsPanel } from "./LlmSettingsPanel";
@@ -76,6 +77,7 @@ const AGENT_HISTORY_KEY = "stock-optimizer-agent-conversations";
 const AGENT_RAIL_COLLAPSED_KEY = "stock-optimizer-agent-rail-collapsed";
 const AGENT_FAILED_LEDGER_DELETION_PREFIX = "stock-optimizer-agent-failed-ledger-deletion:";
 const AGENT_MOBILE_DRAWER_QUERY = "(max-width: 768px)";
+const AGENT_LANDSCAPE_TOUCH_QUERY = "(orientation: landscape) and (max-height: 560px) and (max-width: 980px) and (pointer: coarse)";
 const MAX_AGENT_CONVERSATIONS = 40;
 const MAX_AGENT_RUN_ID_BYTES = 256;
 
@@ -117,6 +119,7 @@ export function AgentPanel({ llmSettings, onLlmSettingsChange, watchlist, onWatc
   const [activeConversationId, setActiveConversationId] = useWorkspaceState(`${statePrefix}.active`, "");
   const [railCollapsed, setRailCollapsed] = useLocalStorage<boolean>(AGENT_RAIL_COLLAPSED_KEY, false);
   const [settingsRequest, setSettingsRequest] = useState(0);
+  const settingsTriggerRef = useRef<HTMLButtonElement | null>(null);
   const [conversationSearch, setConversationSearch] = useState("");
   const [runningConversationIds, setRunningConversationIds] = useState<string[]>([]);
   const [pendingDeleteId, setPendingDeleteId] = useState<string | null>(null);
@@ -170,6 +173,7 @@ export function AgentPanel({ llmSettings, onLlmSettingsChange, watchlist, onWatc
   currentHydrationScope.current = hydrationScope;
   useEffect(() => () => hydrationScope.controller.abort(), [hydrationScope]);
   const modelRequired = activeMode.id !== "quick" && !activeLlmConfig;
+  const modelLabel = activeLlmConfig?.model ? `模型连接：${activeLlmConfig.model}` : "配置模型";
   const sortedConversations = useMemo(
     () => [...conversations].sort((a, b) => b.updatedAt - a.updatedAt),
     [conversations],
@@ -613,6 +617,7 @@ export function AgentPanel({ llmSettings, onLlmSettingsChange, watchlist, onWatc
   const composerCard = (
     <div className="agent-composer-card">
       <div className="agent-composer-alerts">
+        {modelRequired && <p className="agent-model-required" role="status">{activeMode.label}请先配置模型。</p>}
         {conversationDeleteStorageError && (
           <div className="agent-quota-warning" role="alert">{conversationDeleteStorageError}</div>
         )}
@@ -643,13 +648,14 @@ export function AgentPanel({ llmSettings, onLlmSettingsChange, watchlist, onWatc
         onCompositionStart={composer.onCompositionStart}
         onCompositionEnd={composer.onCompositionEnd}
         onKeyDown={(event) => {
-          if (!composer.mobile && !composer.isComposing(event) && event.key === "Enter" && !event.shiftKey) {
-            event.preventDefault();
-            send();
-          }
+          if (event.key !== "Enter" || event.shiftKey || composer.mobile || composer.isComposing(event)) return;
+          if (window.matchMedia?.(AGENT_LANDSCAPE_TOUCH_QUERY).matches) return;
+          event.preventDefault();
+          send();
         }}
         placeholder="输入研究问题…"
-        rows={3}
+        aria-label="输入研究问题"
+        rows={1}
         disabled={currentRunning || activeConversationDeleting}
       />
       <div className="agent-composer-tools">
@@ -668,6 +674,21 @@ export function AgentPanel({ llmSettings, onLlmSettingsChange, watchlist, onWatc
             </button>
           ))}
         </div>
+        <button
+          type="button"
+          className="agent-model-trigger"
+          aria-haspopup="dialog"
+          aria-label={modelLabel}
+          title={modelLabel}
+          disabled={!credentialsReady}
+          onClick={event => {
+            settingsTriggerRef.current = event.currentTarget;
+            setSettingsRequest(value => value + 1);
+          }}
+        >
+          <Settings2 size={16} aria-hidden="true" />
+          <span>{activeLlmConfig?.model || "配置模型"}</span>
+        </button>
       </div>
       <p className="workspace-boundary">仅供研究，不构成投资建议。</p>
       <div className="agent-composer-footer">
@@ -677,6 +698,7 @@ export function AgentPanel({ llmSettings, onLlmSettingsChange, watchlist, onWatc
           onClick={currentRunning ? cancelActiveRun : send}
           disabled={!currentRunning && (!credentialsReady || activeConversationDeleting || !input.trim() || modelRequired)}
           aria-label={currentRunning ? "停止" : "发送"}
+          title={currentRunning ? "停止" : "发送"}
         >
           {currentRunning ? <Square size={17} aria-hidden="true" /> : <Send size={18} aria-hidden="true" />}
         </button>
@@ -688,10 +710,7 @@ export function AgentPanel({ llmSettings, onLlmSettingsChange, watchlist, onWatc
     <div className={`panel-container agent-panel agent-workspace ${railCollapsed ? "rail-collapsed" : ""}`}>
       <aside className="agent-rail" aria-label="Agent 会话历史">
         <div className="agent-rail-header">
-          <div className="agent-rail-brand">
-            <span className="agent-logo-mark">股</span>
-            <div><strong>股选优</strong></div>
-          </div>
+          <strong className="agent-rail-label">会话历史</strong>
           <IconButton
             className="agent-rail-toggle"
             onClick={() => setRailCollapsed((collapsed) => !collapsed)}
@@ -728,6 +747,7 @@ export function AgentPanel({ llmSettings, onLlmSettingsChange, watchlist, onWatc
                     <button
                       type="button"
                       className="agent-history-main"
+                      aria-current={conversation.id === activeConversation?.id ? "true" : undefined}
                       aria-label={`${conversation.title || "新对话"}，${formatConversationTime(conversation.updatedAt)}，${agentModeLabel(conversation.mode)}，${conversation.messages.length ? `${conversation.messages.length} 条消息` : "未开始"}`}
                       title={`${conversation.title || "新对话"} · ${agentModeLabel(conversation.mode)} · ${formatConversationTime(conversation.updatedAt)}`}
                       onClick={() => switchConversation(conversation.id)}
@@ -764,7 +784,21 @@ export function AgentPanel({ llmSettings, onLlmSettingsChange, watchlist, onWatc
         </div>
 
         <div className="agent-rail-footer agent-rail-model-settings">
-          <fieldset disabled={!credentialsReady} style={{ border: 0, margin: 0, padding: 0 }}><LlmSettingsPanel settings={llmSettings} onChange={onLlmSettingsChange} presentation="dialog" openRequest={settingsRequest} /></fieldset>
+          <fieldset
+            disabled={!credentialsReady}
+            onClickCapture={event => {
+              // Clicks inside the portalled dialog also bubble through this fieldset.
+              if (event.currentTarget.contains(event.target as Node)) settingsTriggerRef.current = null;
+            }}
+          >
+            <LlmSettingsPanel
+              settings={llmSettings}
+              onChange={onLlmSettingsChange}
+              presentation="dialog"
+              openRequest={settingsRequest}
+              returnFocusRef={settingsTriggerRef}
+            />
+          </fieldset>
         </div>
       </aside>
 
@@ -824,8 +858,10 @@ export function AgentPanel({ llmSettings, onLlmSettingsChange, watchlist, onWatc
                   mode={activeMode.id}
                   market={market}
                   activeModel={activeLlmConfig?.model}
-                  onExample={setInput}
-                  onConfigureModel={() => setSettingsRequest((value) => value + 1)}
+                  onExample={example => {
+                    setInput(example);
+                    composer.textareaRef.current?.focus();
+                  }}
                 />
               )}
               {composerCard}
@@ -843,10 +879,15 @@ export function AgentPanel({ llmSettings, onLlmSettingsChange, watchlist, onWatc
                 )}
               </div>
               <div className="agent-message-body">
-                {msg.steps?.length ? <AgentSteps steps={msg.steps} /> : !msg.result ? (
-                  <p className="agent-final-reply">{msg.role === "assistant" && !msg.result ? sanitizeLegacyAgentReply(msg.content) : msg.content}</p>
-                ) : null}
-                {msg.result && <AgentResultView result={msg.result} reply={msg.content} watchlist={watchlist} onToggleWatchlist={toggleWatchlist} />}
+                {msg.result ? (
+                  <AgentResultView result={msg.result} reply={msg.content} watchlist={watchlist} onToggleWatchlist={toggleWatchlist} />
+                ) : msg.steps && currentRunning ? (
+                  <AgentSteps steps={msg.steps} fallback={msg.content} />
+                ) : msg.role === "assistant" && !msg.error ? (
+                  <div className="agent-final-reply"><AgentMarkdown text={sanitizeLegacyAgentReply(msg.content)} /></div>
+                ) : (
+                  <p className="agent-final-reply">{msg.role === "assistant" ? sanitizeLegacyAgentReply(msg.content) : msg.content}</p>
+                )}
               </div>
             </article>
           ))}
@@ -879,19 +920,18 @@ function AgentEmptyState({
   market = "cn",
   activeModel,
   onExample,
-  onConfigureModel,
 }: {
   mode: AgentMode;
   market?: "cn" | "hk";
   activeModel?: string;
   onExample: (example: string) => void;
-  onConfigureModel: () => void;
 }) {
   const needsModel = mode !== "quick" && !activeModel;
   return (
     <div className="agent-empty-state">
       <div className="agent-empty-copy">
         <h2>有什么可以帮忙？</h2>
+        {!activeModel && <p role="status">模型未配置；快速模式用本地数据。</p>}
       </div>
       <div className="agent-examples">
         {(market === "hk" ? HK_AGENT_EXAMPLES : AGENT_EXAMPLES)[mode].map((example) => (
@@ -902,22 +942,23 @@ function AgentEmptyState({
             onClick={() => { if (!needsModel) onExample(example); }}
           >
             {example}
+            <ArrowUpRight size={16} aria-hidden="true" />
           </button>
         ))}
       </div>
-      {!activeModel && (
-        <div className="agent-model-gate">
-          <p role="status">模型未配置；快速模式用本地数据。</p>
-          <button type="button" className="action-btn" onClick={onConfigureModel}>配置模型</button>
-        </div>
-      )}
     </div>
   );
 }
-function AgentSteps({ steps }: { steps: AgentStep[] }) {
-  const latest = steps[steps.length - 1];
-  if (!latest) return null;
-  return <p className="agent-stream-status" role="status">{latest.label}</p>;
+function AgentSteps({ steps, fallback }: { steps: AgentStep[]; fallback: string }) {
+  const latest = steps.at(-1);
+  const percent = latest?.percent;
+  return (
+    <p className="agent-stream-status" role="status" aria-atomic="true">
+      <LoaderCircle className="spin" size={16} aria-hidden="true" />
+      <span>{latest?.label || fallback}</span>
+      {percent !== undefined && percent > 0 && percent <= 100 && <strong>{Math.round(percent)}%</strong>}
+    </p>
+  );
 }
 
 function asRecord(value: unknown): Record<string, unknown> {
@@ -925,11 +966,8 @@ function asRecord(value: unknown): Record<string, unknown> {
 }
 
 function mergeStep(steps: AgentStep[], step: AgentStep): AgentStep[] {
-  const next = [...steps];
-  const index = next.findIndex((item) => item.stage === step.stage);
-  if (index >= 0) next[index] = step;
-  else next.push(step);
-  return next;
+  // A stage can report progress again after a tool completes.
+  return [...steps.filter(item => item.stage !== step.stage), step];
 }
 function updateAssistantProgress(
   conversationId: string,
@@ -954,12 +992,8 @@ function updateAssistantProgress(
 function sanitizeLegacyAgentReply(content: string): string {
   const original = String(content || "").trim();
   if (!original) return "";
-  const lines = original
-    .split(/\r?\n/)
-    .map((line) => line.trim())
-    .filter(Boolean);
-  const kept = lines.filter((line) => !isAgentNoiseLine(line));
-  return kept.length ? kept.join("\n") : original;
+  const kept = original.split(/\r?\n/).filter(line => !isAgentNoiseLine(line.trim()));
+  return kept.join("\n").trim() || original;
 }
 
 function isAgentNoiseLine(line: string): boolean {

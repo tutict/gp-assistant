@@ -126,6 +126,44 @@ describe("AgentResultView", () => {
     expect(html.match(/主回答/g)).toHaveLength(1);
     expect(html).not.toMatch(/href="#[^"]+-E9"/);
   });
+
+  it("renders readable Markdown and binds citations in tables and structured claims", () => {
+    const { html } = renderResult({
+      reply: [
+        "## 财务对比", "- **收入**", "- `profit`",
+        "| 指标 | 数值 |", "| --- | ---: |", "| 收入 | 123 [E1] |",
+      ].join("\n"),
+      model_answer_sections: [{ title: "判断", bullets: ["**谨慎 [E1]**，待查 [E8]"] }],
+      evidence_summary: [{ id: "E1", title: "披露原文" }],
+    });
+    expect(html).toMatch(/<h[2-4]>财务对比<\/h[2-4]>/);
+    expect(html).toContain("<ul><li><strong>收入</strong></li><li><code>profit</code></li></ul>");
+    expect(html).toContain('<th scope="col">指标</th>');
+    expect(html).toMatch(/<tbody>.*123 <a [^>]*>\[E1\]<\/a>/);
+    expect(html.match(/aria-label="查看证据 E1"/g)).toHaveLength(2);
+    expect(html).toContain("待查 [E8]");
+  });
+
+  it("preserves literal code, escaped markup and malformed table rows without turning them into links", () => {
+    const { html } = renderResult({
+      reply: [
+        "```ts", "  const value = '[E1]';", "", "**原样**", "```",
+        "<img src=x> `[E1]` [外链](https://example.org)", "公司 | 价格", "- | 不适用",
+      ].join("\n"),
+      evidence_summary: [{ id: "E1", title: "来源" }],
+    });
+    expect(html).toContain("<pre");
+    expect(html).toContain("  const value");
+    expect(html).toContain("\n\n**原样**</code>");
+    expect(html).toContain("&lt;img src=x&gt; <code>[E1]</code>");
+    expect(html).toContain("公司 | 价格");
+    expect(html).not.toMatch(/<img|<a |<table/);
+  });
+
+  it("keeps multiplication and special-treatment stock labels intact", () => {
+    const { html } = renderResult({ reply: "10 * 2 * 3 = 60，比较 *ST甲 与 *ST乙" });
+    expect(html).toContain("10 * 2 * 3 = 60，比较 *ST甲 与 *ST乙");
+  });
   it("labels HK source tiers and disclosure status without implying an audit", () => {
     const { html } = renderResult({ evidence_summary: [
       { id: "E1", source_tier: "filing", title: "季度公告", verification_status: "official_disclosure_unaudited", audit_status: "unaudited" },

@@ -1,33 +1,35 @@
 ---
 name: 股选优
-description: A professional A-share research workbench for screening, evidence, observation, and backtesting.
+description: A research workbench for A-share and Hong Kong equities on Windows and Android.
 colors:
   primary: "#D83D35"
-  primary-deep: "#A92924"
+  primary-deep: "#C83C36"
+  primary-light: "#B82F2A"
   accent: "#F3C451"
-  background-dark: "#0D1014"
-  surface-dark: "#14191F"
-  surface-raised-dark: "#222A33"
-  text-dark: "#F4F7FA"
-  muted-dark: "#A9B4BF"
-  border-dark: "#303943"
-  background-light: "#F6F8FB"
+  background-dark: "#101216"
+  surface-dark: "#171A20"
+  surface-raised-dark: "#21262E"
+  text-dark: "#F0F3F6"
+  muted-dark: "#A6AFBC"
+  border-dark: "#2B313A"
+  background-light: "#F5F6F8"
   surface-light: "#FFFFFF"
-  text-light: "#16212B"
-  muted-light: "#5F6F7D"
-  rise: "#F25D52"
+  text-light: "#18212B"
+  muted-light: "#596675"
+  border-light: "#DCE1E7"
+  rise: "#FF7065"
   fall: "#35B779"
   warning: "#E7A33D"
 typography:
   display:
     fontFamily: "Segoe UI, Microsoft YaHei UI, system-ui, sans-serif"
-    fontSize: "20px"
+    fontSize: "22px"
     fontWeight: 700
     lineHeight: 1.15
     letterSpacing: "0"
   title:
     fontFamily: "Segoe UI, Microsoft YaHei UI, system-ui, sans-serif"
-    fontSize: "18px"
+    fontSize: "17px"
     fontWeight: 700
     lineHeight: 1.25
     letterSpacing: "0"
@@ -45,17 +47,19 @@ typography:
     letterSpacing: "0"
   data:
     fontFamily: "Consolas, Cascadia Mono, ui-monospace, monospace"
-    fontSize: "13px"
+    fontSize: "14px"
     fontWeight: 500
     lineHeight: 1.35
     letterSpacing: "0"
 rounded:
-  sm: "4px"
+  xs: "4px"
+  sm: "6px"
   md: "8px"
   lg: "10px"
 spacing:
   xs: "4px"
   sm: "8px"
+  control: "12px"
   md: "16px"
   lg: "24px"
   xl: "32px"
@@ -64,17 +68,17 @@ components:
     backgroundColor: "{colors.primary-deep}"
     textColor: "#FFFFFF"
     rounded: "{rounded.sm}"
-    padding: "10px 14px"
+    padding: "8px 16px"
   button-ghost:
     backgroundColor: "transparent"
-    textColor: "{colors.primary}"
+    textColor: "{colors.text-dark}"
     rounded: "{rounded.sm}"
     padding: "9px 12px"
   input:
     backgroundColor: "{colors.surface-dark}"
     textColor: "{colors.text-dark}"
     rounded: "{rounded.sm}"
-    padding: "10px 12px"
+    padding: "8px 12px"
 ---
 
 # Design System: 股选优
@@ -129,16 +133,15 @@ The palette is graphite surfaces, disciplined red actions, amber caution, and se
 **Character:** The type system is technical without becoming terminal cosplay. Labels are compact and firm; prose is readable; data uses tabular figures and monospace rhythm.
 
 ### Hierarchy
-- **Display** (700, 20px, 1.15): major page headings only.
-- **Headline** (700, 20px, 1.2): primary module headings and drawer titles.
-- **Title** (700, 18px, 1.25): panel headings, result groups, and card titles.
+- **Display and headline** use 22px on desktop and 20px on phones for page headings and key figures.
+- **Title** uses 17px on desktop and 16px on phones for section headings.
 - **Body** (400, 14px, 1.55): explanations, evidence summaries, and helper copy.
 - **Label** (700, 12px, 1.3): form labels, navigation captions, badges, and metadata.
-- **Data** (500, 13px, 1.35): stock codes, prices, timestamps, percentages, and compact metrics.
+- **Data** uses 14px on desktop and 13px on phones, with tabular figures for comparable quantities.
 
 ### Named Rules
 
-**The No Display Labels Rule.** UI labels, buttons, and data never use display styling. Large type is for orientation, not routine controls.
+**The No Display Labels Rule.** Reserve the largest type for orientation and key results. Keep routine labels, buttons and table values compact.
 
 ## 4. Elevation
 
@@ -156,10 +159,10 @@ Depth is conveyed mostly by tonal layering and thin borders. Shadows are structu
 ## 5. Components
 
 ### Buttons
-- **Shape:** compact rectangle with precise corners (4px).
-- **Primary:** Deep Research Red fill, white text, 10px 14px padding, 44px minimum touch height on mobile.
+- Controls use a 6px radius with 4px for dense row actions.
+- Primary actions use white text over research red with 8px by 16px padding. Allow 36–40px on desktop and at least 48px on phones.
 - **Hover / Focus:** hover deepens the fill; focus uses a visible red ring; active state darkens without shifting layout.
-- **Ghost:** transparent surface with Workbench Line border and red text for secondary commands.
+- Secondary actions use neutral text with transparent or lightly outlined surfaces. Emphasize hover, selection and focus.
 
 ### Chips
 - **Style:** muted tonal background, thin border, label-weight text.
@@ -173,12 +176,22 @@ Depth is conveyed mostly by tonal layering and thin borders. Shadows are structu
 - **Internal Padding:** 12px to 16px for dense panels, 20px for large result modules.
 
 ### Inputs / Fields
-- **Style:** dark tonal fill, thin border, 4px radius, visible label.
+- Inputs have a tonal fill, thin border, 6px radius and visible label.
 - **Focus:** border shifts to red and receives a soft focus ring.
 - **Error / Disabled:** error uses text plus semantic color; disabled states reduce opacity and remove pointer affordance.
 
 ### Navigation
-- **Style:** persistent sidebar on desktop, bottom navigation on mobile, both with label and icon. Active state uses red text and a tonal background. Navigation never hides primary work surfaces.
+- Above 1180px the desktop sidebar opens at 168px. Save the user's choice of a 64px icon rail under `stock-optimizer-sidebar-collapsed`. Use the rail at 769–1180px without changing that preference.
+- Use five labeled bottom links on phones. Short landscape screens move navigation to the side. Respect safe areas and the visible keyboard viewport.
+
+### Workspace layout
+- **选股** keeps modes, applied conditions and results in reading order. Keep the table header in view while scrolling results. On mobile, preserve the applied snapshot until a draft is confirmed.
+- **观察** places identity, quote date and risk before the chart. At 1100px of available width, allocate about 70% to the chart and 30% to its supporting metrics. Stack them on smaller screens.
+- **回测** collapses the editor after a successful run. Preserve a summary of the completed request, separate any pending edits, and put validation warnings before performance figures.
+- **消息** uses a 184px desktop stock list and up to 960px of reading space. Save the reader position while viewing evidence and restore it on return to the same stock.
+- **研究助手** uses a 224px conversation list and an 800px reading column on desktop. Keep the input, mode and send controls reachable with a soft keyboard. Scroll wide tables and code locally.
+
+Use the existing CSS layers and shared theme variables. Keep workspace adaptations scoped to their panels. Transitions run for 160–200ms and respect reduced motion.
 
 ### Result Panels
 - **Style:** dense evidence-first content, consistent metric rows, explicit empty/loading/error states.

@@ -1,0 +1,655 @@
+/* Observation shares its result view with the Agent. Only the search row belongs to the page. */
+.observe-panel-container {
+  gap: var(--space-3);
+}
+
+.observe-panel-container .observe-panel-controls {
+  max-width: none;
+  margin-top: 0;
+  padding: var(--space-3) var(--space-4);
+  gap: var(--space-3);
+}
+
+.observe-panel-controls .observe-code-row {
+  display: grid;
+  gap: var(--space-2);
+  margin: 0;
+}
+
+.observe-panel-controls :is(.observe-run-btn, input) {
+  min-height: max(36px, var(--control-height));
+  padding-block: var(--space-2);
+}
+
+.observe-panel-result {
+  padding-top: 0;
+}
+
+.observe-result,
+.observe-result .observation-panel-frame__body {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.observe-result .observation-panel-frame__heading {
+  flex-wrap: wrap;
+  gap: var(--space-2) var(--space-4);
+  padding: var(--space-4);
+}
+
+/* The shared frame appends the numeric symbol. This heading already includes its market suffix. */
+.observe-result .observation-panel-frame__symbol {
+  display: none;
+}
+
+.observe-symbol,
+.observe-overview-data-summary time {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  color: var(--text-secondary);
+  font-size: var(--fs-data);
+  font-weight: 500;
+}
+
+.observe-result .observe-overview-data-summary {
+  gap: var(--space-1) var(--space-4);
+}
+
+.observe-overview-actions > button,
+.observe-result .observe-fundamental-periods button {
+  min-height: max(36px, var(--control-height));
+}
+
+.observe-result summary {
+  min-height: max(36px, var(--control-height));
+  align-content: center;
+}
+
+.observe-result .observe-decision-summary {
+  container: observe / inline-size;
+  padding: 0 var(--space-4) var(--space-4);
+}
+
+.observe-summary-lead {
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-4);
+  padding-block: var(--space-4);
+  align-items: center;
+}
+
+.observe-verdict {
+  padding: 0;
+  min-width: 0;
+}
+
+.observe-verdict::before {
+  content: none;
+}
+
+.observe-verdict .observe-decision-heading {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  margin-bottom: var(--space-1);
+}
+
+.observe-verdict .observe-decision-heading h3 {
+  font-size: var(--fs-label);
+  color: var(--text-secondary);
+}
+
+.observe-verdict h4 {
+  font-size: var(--fs-title);
+}
+
+.observe-verdict .observe-risk-summary {
+  margin-top: var(--space-1);
+  font-size: var(--fs-data);
+  overflow-wrap: anywhere;
+}
+
+.observe-risk-summary strong {
+  margin-right: var(--space-2);
+  font-weight: 500;
+}
+
+.observe-risk-summary span,
+.observe-result .hk-history-status {
+  color: var(--warning);
+}
+
+.observe-key-metrics .observe-fact {
+  padding-block: var(--space-2);
+}
+
+.observe-key-metrics .observe-fact:nth-child(odd) {
+  padding-left: 0;
+}
+
+.observe-key-metrics .observe-fact > dd {
+  font-family: var(--font-mono);
+  font-weight: 600;
+  line-height: 1.25;
+}
+
+.observe-key-metrics .observe-fact:first-child:not(.is-missing) > dd {
+  font-size: var(--fs-headline);
+  color: var(--text);
+}
+
+@container observe (min-width: 580px) {
+  .observe-summary-lead .observe-key-metrics {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+
+  .observe-summary-lead .observe-key-metrics .observe-fact {
+    border-top: 0;
+    padding: var(--space-1) var(--space-3);
+  }
+
+  .observe-summary-lead .observe-key-metrics .observe-fact:not(:first-child) {
+    border-left: 1px solid var(--line-soft);
+  }
+}
+
+@container observe (min-width: 880px) {
+  .observe-summary-lead {
+    grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
+  }
+
+  .observe-summary-lead .observe-key-metrics .observe-fact:first-child {
+    border-left: 1px solid var(--line-soft);
+  }
+}
+
+/* Price history and its supporting facts form one continuous sheet. */
+.observe-chart-desk {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-4);
+  padding-block: var(--space-4);
+  border-bottom: 1px solid var(--line);
+}
+
+.observe-result .observe-chart-card {
+  padding: 0;
+  margin: 0;
+  border: 0;
+  overflow: visible;
+}
+
+.observe-result .observe-chart-card > header {
+  align-items: center;
+  flex-wrap: wrap;
+  padding: 0;
+  gap: var(--space-1) var(--space-3);
+  margin: 0 0 var(--space-2);
+}
+
+.observe-chart-facts {
+  display: grid;
+  min-width: 0;
+  gap: var(--space-4);
+  align-content: start;
+  border-top: 1px solid var(--line-soft);
+  padding-top: var(--space-4);
+}
+
+.observe-chart-facts :is(.observe-text-metric-section, .hk-stock-information) {
+  border: 0;
+  padding: 0;
+  margin: 0;
+}
+
+.observe-chart-facts h4 {
+  font-size: var(--fs-body);
+  line-height: 1.5;
+}
+
+.observe-chart-facts dl {
+  margin: 0;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 240px), 1fr));
+  gap: 0 var(--space-4);
+}
+
+.observe-chart-facts dl > div {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: var(--space-3);
+  padding-block: var(--space-2);
+  font-size: var(--fs-data);
+  line-height: 1.5;
+  border-bottom: 1px solid var(--line-soft);
+}
+
+.observe-chart-facts dt {
+  color: var(--text-secondary);
+  flex-shrink: 0;
+}
+
+.observe-chart-facts dd {
+  margin: 0;
+  text-align: right;
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+  color: var(--text);
+}
+
+@container observe (min-width: 1100px) {
+  .observe-chart-desk:has(.observe-chart-facts) {
+    grid-template-columns: minmax(0, 7fr) minmax(0, 3fr);
+    gap: var(--space-6);
+  }
+
+  .observe-chart-facts {
+    border-top: 0;
+    border-left: 1px solid var(--line-soft);
+    padding: 0 0 0 var(--space-6);
+  }
+}
+
+.observe-result .observe-fundamental-snapshot:not(.hk-stock-information) {
+  padding-block: var(--space-4);
+}
+
+.observe-result .observe-fundamental-periods {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-2) var(--space-4);
+}
+
+.observe-result .observe-detail-disclosure .observe-text-metric-grid {
+  gap: 0 var(--space-6);
+}
+
+.observe-result .observe-detail-disclosure .observe-text-metric-item {
+  padding-block: var(--space-2);
+}
+
+.kline-empty-state {
+  display: grid;
+  align-content: center;
+  gap: var(--space-2);
+  min-height: 160px;
+  padding: var(--space-4);
+  color: var(--text-secondary);
+  background: var(--chart-canvas);
+  font-size: var(--fs-data);
+  line-height: 1.6;
+  text-align: center;
+}
+
+.kline-empty-state strong {
+  font-size: var(--fs-body);
+  color: var(--text);
+}
+
+.observe-result .hk-history-status {
+  margin: 0 0 var(--space-3);
+  padding: var(--space-3);
+  background: var(--warning-soft);
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+
+/* Let the instrument strip wrap independently of the page or Agent column. */
+.kline-market-workspace {
+  container: kline / inline-size;
+  grid-template-columns: minmax(0, 1fr);
+  --kline-control: max(36px, var(--control-height));
+}
+
+.kline-market-chart .kline-market-header {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-items: stretch;
+  gap: var(--space-2);
+  margin: 0;
+  padding: 0 0 var(--space-2);
+  border: 0;
+}
+
+.kline-market-chart .kline-instrument-toolbar,
+.kline-market-chart :is(.kline-period-tabs, .kline-nav) {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: var(--space-1);
+  overflow: visible;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  width: auto;
+}
+
+.kline-market-chart :is(.kline-period-tabs, .kline-nav) button {
+  width: auto;
+  min-width: var(--kline-control);
+  min-height: var(--kline-control);
+  height: auto;
+  padding: var(--space-1) var(--space-2);
+  gap: var(--space-1);
+  font-size: var(--fs-data);
+  border-radius: var(--radius-sm);
+  color: var(--text-secondary);
+  background: transparent;
+  font-weight: 600;
+}
+
+.kline-market-chart .kline-period-tabs button {
+  padding-inline: var(--space-3);
+}
+
+.kline-market-chart .kline-nav button svg {
+  width: 16px;
+  height: 16px;
+  min-height: 0;
+  color: inherit;
+}
+
+.kline-market-chart button:hover:not(:disabled) {
+  background: var(--surface-2);
+  color: var(--text);
+}
+
+.kline-market-chart .kline-period-tabs button.active,
+.kline-market-chart .kline-nav button[aria-pressed="true"] {
+  background: var(--accent-soft);
+  color: var(--accent-text);
+}
+
+.kline-market-chart :is(button, .kline-plot):focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+.kline-market-chart :is(.kline-legend, .chart-labels, .kline-stats, .kline-readout) {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1) var(--space-3);
+  margin: 0;
+  color: var(--text-secondary);
+  font: 500 var(--fs-caption)/1.5 var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.kline-legend span {
+  white-space: nowrap;
+}
+
+.kline-legend span:not(:first-child)::before {
+  content: "";
+  display: inline-block;
+  width: 12px;
+  height: 2px;
+  margin-right: var(--space-1);
+  vertical-align: middle;
+  background: currentColor;
+}
+
+.kline-market-chart .ma-60 {
+  color: var(--chart-line-5);
+  stroke: var(--chart-line-5);
+}
+
+.kline-plot-area {
+  position: relative;
+  height: clamp(480px, 56cqi, 640px);
+}
+
+.kline-market-chart .kline-plot-area .kline-plot {
+  display: block;
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  cursor: crosshair;
+  border-radius: var(--radius-sm);
+}
+
+.kline-market-chart .kline-plot:active { cursor: grabbing; }
+.kline-plot-bg { fill: var(--chart-canvas); }
+.kline-grid-line { stroke: var(--line-soft); }
+.kline-section-border { stroke: var(--line); }
+
+.kline-axis-label,
+.kline-subpanel-title {
+  font: 500 var(--fs-caption) var(--font-mono);
+  fill: var(--text-secondary);
+  text-anchor: end;
+}
+
+.kline-last-price rect {
+  fill: var(--surface-3);
+  stroke: currentColor;
+}
+
+.kline-last-price text {
+  fill: var(--text);
+  font: 700 var(--fs-data) var(--font-mono);
+}
+
+.kline-candle.selected .kline-body,
+.kline-candle.selected .kline-wick,
+.kline-inspector-dot {
+  filter: none;
+}
+
+.kline-candle.selected .kline-body { stroke: var(--text); }
+
+.kline-market-chart .chart-labels {
+  padding-block: var(--space-2);
+  border-bottom: 1px solid var(--line-soft);
+}
+
+.kline-market-chart .kline-readout {
+  padding-top: var(--space-2);
+  font-family: var(--font-sans);
+}
+
+.kline-stats span:first-child {
+  font-weight: 700;
+  color: var(--text);
+}
+
+.kline-plot-area .kline-stats {
+  position: absolute;
+  pointer-events: none;
+  top: var(--space-2);
+  right: var(--space-2);
+  display: grid;
+  grid-template-columns: repeat(2, auto);
+  padding: var(--space-3);
+  background: var(--surface-raised);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  box-shadow: var(--shadow-result);
+  overflow-wrap: anywhere;
+  max-width: calc(100% - var(--space-4));
+}
+
+.kline-plot-area .kline-stats[data-side="left"] {
+  left: var(--space-2);
+  right: auto;
+}
+
+.kline-plot-area .kline-stats span:first-child {
+  grid-column: 1 / -1;
+  border-bottom: 1px solid var(--line);
+  padding-bottom: var(--space-1);
+}
+
+@container kline (max-width: 560px) {
+  .kline-market-chart .kline-nav button span {
+    display: none;
+  }
+
+  .kline-market-chart .kline-period-tabs button {
+    padding-inline: var(--space-1);
+  }
+
+  .kline-market-chart .kline-legend {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: var(--space-1);
+  }
+
+  .kline-legend span:not(:first-child)::before {
+    display: none;
+  }
+
+  .kline-legend span {
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+
+  .kline-plot-area .kline-stats {
+    grid-template-columns: minmax(0, 1fr);
+    padding: var(--space-2);
+    max-width: calc(50% - var(--space-2));
+  }
+}
+
+@container kline (max-width: 355px) {
+  .kline-market-chart .kline-instrument-toolbar > div {
+    width: 100%;
+  }
+
+  .kline-market-chart .kline-instrument-toolbar button {
+    flex: 1;
+  }
+}
+
+@media (max-width: 768px), (orientation: landscape) and (max-height: 768px) and (pointer: coarse), (max-width: 980px) and (max-height: 560px) {
+  .observe-panel-container .observe-panel-controls {
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: end;
+    padding: var(--space-3);
+    gap: var(--space-2);
+  }
+
+  .observe-panel-controls .observe-code-row {
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--space-1);
+  }
+
+  .observe-panel-controls .observe-run-btn,
+  .observe-panel-controls input {
+    min-height: var(--touch-primary);
+  }
+
+  .observe-panel-controls .observe-run-btn {
+    min-width: var(--touch-primary);
+    padding-inline: var(--space-3);
+    white-space: nowrap;
+  }
+
+  .observe-result .observation-panel-frame__heading {
+    padding: var(--space-3);
+    align-items: stretch;
+    flex-direction: column;
+  }
+
+  .observe-result .observe-decision-summary {
+    padding: 0 var(--space-3) var(--space-3);
+  }
+
+  .observe-result .observe-overview-actions {
+    width: 100%;
+    gap: var(--space-2);
+    justify-content: flex-start;
+  }
+
+  .observe-result .observe-overview-actions .stock-row-action {
+    padding: var(--space-1) var(--space-2);
+    min-height: var(--touch-secondary);
+    min-width: var(--touch-secondary);
+  }
+
+  .observe-result .observe-fundamental-periods button,
+  .observe-result summary {
+    min-height: var(--touch-primary);
+  }
+
+  .observe-summary-lead,
+  .observe-decision-summary .observe-chart-desk {
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--space-3);
+    padding-block: var(--space-3);
+  }
+
+  .observe-chart-desk .observe-chart-facts {
+    padding: var(--space-3) 0 0;
+    border: 0;
+    border-top: 1px solid var(--line-soft);
+  }
+
+  .kline-market-workspace {
+    --kline-control: var(--touch-secondary);
+  }
+
+  .kline-plot-area {
+    height: clamp(360px, 96cqi, 480px);
+  }
+}
+
+html.observe-chart-fullscreen,
+html.observe-chart-fullscreen body {
+  overflow: hidden;
+  overscroll-behavior: none;
+}
+
+html.observe-chart-fullscreen .observe-decision-summary {
+  container-type: normal;
+}
+
+.kline-market-workspace.fullscreen {
+  position: fixed;
+  inset: 0;
+  z-index: calc(var(--z-modal) + 1);
+  height: 100dvh;
+  width: 100%;
+  padding: max(var(--space-2), var(--safe-top)) max(var(--space-3), var(--safe-right))
+    max(var(--space-2), var(--safe-bottom)) max(var(--space-3), var(--safe-left));
+  background: var(--chart-fullscreen);
+  overflow: auto;
+}
+
+.kline-market-workspace.fullscreen .kline-market-chart {
+  flex: 1 0 auto;
+  min-height: 0;
+  padding: 0;
+  border: 0;
+}
+
+.kline-market-workspace.fullscreen .kline-plot-area {
+  flex: 1 0 180px;
+  height: auto;
+}
+
+@media (max-height: 560px), (max-width: 768px) and (orientation: portrait) {
+  .kline-market-workspace.fullscreen :is(.kline-readout, .chart-labels) {
+    display: none;
+  }
+
+  .kline-market-workspace.fullscreen .kline-market-header {
+    gap: var(--space-1);
+    padding-bottom: var(--space-1);
+  }
+}
+
+@media (max-width: 768px) and (orientation: portrait) {
+  .kline-market-workspace.fullscreen {
+    width: 100dvh;
+    height: 100dvw;
+    max-width: none;
+    max-height: none;
+    transform: rotate(90deg) translateY(-100%);
+    transform-origin: top left;
+    padding: max(var(--space-2), var(--safe-right)) max(var(--space-3), var(--safe-bottom))
+      max(var(--space-2), var(--safe-left)) max(var(--space-3), var(--safe-top));
+  }
+}

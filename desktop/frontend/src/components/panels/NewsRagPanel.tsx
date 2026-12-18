@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react";
 import {
   BookOpen, ChevronLeft, ChevronRight, Database, Download, ExternalLink, FileText, Menu,
   MessageSquareText, Plus, RefreshCw, RotateCcw, Search, Send, Upload, X, Trash2,
@@ -18,7 +18,7 @@ import { formatNewsTime, newsRefreshFeedback, type NewsRefreshFeedback } from ".
 import { LlmSettingsPanel } from "./LlmSettingsPanel";
 import { PanelFeedback } from "../ui/PanelFeedback";
 import { useMobileComposer } from "../../hooks/useMobileComposer";
-import { useMediaQuery } from "../../hooks/useMediaQuery";
+import { useNewsMobile, useReadingScroll } from "./useNewsDesk";
 import { Sheet } from "../ui/Sheet";
 import { ResearchMore } from "./ResearchMore";
 import { StockCodeInput } from "../StockCodeInput";
@@ -57,7 +57,7 @@ export function NewsRagPanel(props: NewsRagPanelProps) {
   const statePrefix = market === "hk" ? "hk.news" : "news";
   const workspace = useWorkspaceStore();
   const credentialsReady = useWorkspaceCredentialsReady();
-  const mobile = useMediaQuery("(max-width: 768px)");
+  const mobile = useNewsMobile();
   const nativeMobile = isMobileTauriRuntime();
   const active = props.active !== false;
   const questionInputId = useId();
@@ -114,6 +114,8 @@ export function NewsRagPanel(props: NewsRagPanelProps) {
   const noticeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const { selectedId, toggle: toggleEvent, close: closeEvent } = useEventSelection();
   const citation = evidenceOpen && citationPointer >= 0 ? citationStack[citationPointer] || null : null;
+  const streamRef = useReadingScroll(code, questionsOpen || Boolean(citation));
+  const collapsedPosition = useRef<number | null>(null);
   const activeLlmConfig = useMemo(() => buildLlmConfig(props.llmSettings), [props.llmSettings]);
 
   useEffect(() => { threadIdRef.current = threadId; }, [threadId]);
@@ -135,6 +137,7 @@ export function NewsRagPanel(props: NewsRagPanelProps) {
     setThreadId("");
     threadIdRef.current = "";
     setAnswers([]);
+    collapsedPosition.current = null;
     closeEvent();
     setCitationStack([]);
     setCitationPointer(-1);
@@ -389,49 +392,91 @@ export function NewsRagPanel(props: NewsRagPanelProps) {
 
   const closeCitation = useCallback(() => {
     setEvidenceOpen(false);
-    queueMicrotask(() => citationOriginRef.current?.focus?.());
   }, []);
   useEffect(() => {
     if (!active) return;
-    if (citation) evidenceSurfaceRef.current?.querySelector<HTMLButtonElement>("button")?.focus();
-    else if (questionsOpen) {
-      const position = questionPositionRef.current;
-      if (questionSurfaceRef.current) questionSurfaceRef.current.scrollTop = position.scroll;
-      questionInputRef.current?.setSelectionRange?.(position.start, position.end);
-      const surface = questionSurfaceRef.current;
-      const input = questionInputRef.current;
-      return () => {
-        if (surface && input) questionPositionRef.current = { scroll: surface.scrollTop || 0, start: input.selectionStart || 0, end: input.selectionEnd || 0 };
-      };
+    if (citation) {
+      const surface = evidenceSurfaceRef.current;
+      if (surface) {
+        surface.scrollTop = 0;
+        if (!surface.contains(document.activeElement)) surface.querySelector<HTMLButtonElement>("button")?.focus();
+      }
+      return;
     }
+    if (questionsOpen) {
+      const position = questionPositionRef.current;
+      questionInputRef.current?.setSelectionRange?.(position.start, position.end);
+      if (questionSurfaceRef.current) questionSurfaceRef.current.scrollTop = position.scroll;
+      citationOriginRef.current?.focus?.({ preventScroll: true });
+    }
+    citationOriginRef.current = null;
   }, [active, citation, questionsOpen, questionInputRef]);
 
+  const collapseEvent = useCallback(() => {
+    if (mobile && collapsedPosition.current !== null && streamRef.current) {
+      streamRef.current.scrollTop = collapsedPosition.current;
+    }
+    if (selectedId) eventRefs.current.get(selectedId)?.focus({ preventScroll: true });
+    closeEvent();
+  }, [closeEvent, mobile, selectedId, streamRef]);
+
   const selectEvent = useCallback((message: ResearchMessage) => {
-    const wasSelected = selectedId === message.id;
+    if (selectedId === message.id) {
+      collapseEvent();
+      return;
+    }
+    collapsedPosition.current = mobile ? streamRef.current?.scrollTop ?? null : null;
     toggleEvent(message.id);
-    if (wasSelected) return;
     if (message.unread) void markReadBatch([message.id]);
-  }, [markReadBatch, selectedId, toggleEvent]);
+  }, [collapseEvent, markReadBatch, mobile, selectedId, streamRef, toggleEvent]);
+
+  const navigateEvent = (event: ReactKeyboardEvent<HTMLButtonElement>, id: string) => {
+    if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+    if (event.key === "Escape" && selectedId === id) {
+      event.preventDefault();
+      collapseEvent();
+      return;
+    }
+    if (!["ArrowUp", "ArrowDown", "Home", "End"].includes(event.key)) return;
+    const rows = eventGroups.flatMap(group => group.messages);
+    const index = rows.findIndex(row => row.id === id);
+    const next = event.key === "Home" ? 0 : event.key === "End" ? rows.length - 1
+      : index + (event.key === "ArrowUp" ? -1 : 1);
+    event.preventDefault();
+    if (rows[next]) eventRefs.current.get(rows[next].id)?.focus();
+  };
+
+  useLayoutEffect(() => {
+    if (selectedId || collapsedPosition.current === null) return;
+    if (streamRef.current) streamRef.current.scrollTop = collapsedPosition.current;
+    collapsedPosition.current = null;
+  }, [selectedId, streamRef]);
 
   useEffect(() => {
     if (!selectedId) return;
     const element = eventRefs.current.get(selectedId);
     if (!element || typeof element.scrollIntoView !== "function") return;
     const reducedMotion = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
-    element.scrollIntoView({ block: "nearest", behavior: reducedMotion ? "auto" : "smooth" });
+    // Keep the workspace toolbar fixed when moving to a message in the reader.
+    const scrollOptions = {
+      block: collapsedPosition.current === null ? "nearest" : "start",
+      behavior: reducedMotion ? "instant" : "smooth",
+      container: "nearest",
+    } as const;
+    element.scrollIntoView(scrollOptions);
   }, [selectedId]);
 
   useEffect(() => {
     const handleEscape = (event: KeyboardEvent) => {
-      if (event.key !== "Escape") return;
+      if (!active || event.key !== "Escape" || event.isComposing) return;
       if (citation || questionsOpen || inboxOpen || knowledgeOpen || event.defaultPrevented) return;
-      if (selectedId) closeEvent();
+      if (selectedId) collapseEvent();
     };
     window.addEventListener?.("keydown", handleEscape);
     return () => {
       window.removeEventListener?.("keydown", handleEscape);
     };
-  }, [citation, questionsOpen, inboxOpen, knowledgeOpen, closeEvent, selectedId]);
+  }, [active, citation, questionsOpen, inboxOpen, knowledgeOpen, collapseEvent, selectedId]);
 
   useEffect(() => {
     return () => {
@@ -599,7 +644,8 @@ export function NewsRagPanel(props: NewsRagPanelProps) {
   return <section className="research-workspace" aria-label="研究消息中心">
     {loading && !overview && <p className="research-loading-status" role="status">正在打开研究消息中心，可继续编辑草稿…</p>}
     {!props.embedded && <header className="research-topbar">
-      <form className="sentiment-toolbar" onSubmit={(event) => { event.preventDefault(); const next = normalizeStockCodeForMarket(search, market); if (next) selectCode(next); else setError(market === "hk" ? "请输入五位港股代码，或从港股自选中选择股票。" : "请输入六位股票代码，或从搜索结果中选择股票。"); }}>
+      <form className="sentiment-toolbar" role="search" aria-label="切换消息股票" onSubmit={(event) => { event.preventDefault(); const next = normalizeStockCodeForMarket(search, market); if (next) selectCode(next); else setError(market === "hk" ? "请输入五位港股代码，或从港股自选中选择股票。" : "请输入六位股票代码，或从搜索结果中选择股票。"); }}>
+        <label className="research-search-scope" htmlFor={`${questionInputId}-stock`}>切换股票</label>
         <StockCodeInput id={`${questionInputId}-stock`} market={market} value={search} onChange={setSearch} onCommit={selectCode} placeholder={market === "hk" ? "五位港股代码或名称" : "代码或名称"} inputAriaLabel="股票代码或名称" />
         <button type="submit" className="sentiment-icon-action" aria-label="查看股票消息"><Search size={16} /></button>
       </form>
@@ -630,7 +676,7 @@ export function NewsRagPanel(props: NewsRagPanelProps) {
       </ResearchSurfaceSheet>
 
       <main className="research-stream">
-        <div className="research-stream-body">
+        <div className="research-stream-body" ref={streamRef}>
         <div className="research-reading-heading">
           <div className="research-reading-identity">
             <h1>{stock?.name || (code ? "股票消息" : "全部消息")}{code && <small>{code}</small>}</h1>
@@ -664,6 +710,7 @@ export function NewsRagPanel(props: NewsRagPanelProps) {
             {eventGroups.map((group) => <EventGroup key={group.key}
               label={group.label} tone={group.key} messages={group.messages}
               selectedId={selectedId} selectEvent={selectEvent}
+              mobile={mobile} navigateEvent={navigateEvent} showStock={!code}
               setEventRef={(id, element) => {
                 if (element) eventRefs.current.set(id, element);
                 else eventRefs.current.delete(id);
@@ -677,7 +724,8 @@ export function NewsRagPanel(props: NewsRagPanelProps) {
 
       <Sheet open={active && (questionsOpen || Boolean(citation))} onClose={citation ? closeCitation : closeQuestions}
         label={citation ? "引用证据检查器" : "研究问答"} className="research-surface-sheet" backdropClassName="research-surface-backdrop">
-        {questionsOpen && <div className="research-question-surface" hidden={Boolean(citation)} ref={questionSurfaceRef}>
+        {questionsOpen && <div className="research-question-surface" hidden={Boolean(citation)} ref={questionSurfaceRef}
+          onScroll={() => { if (!citation) rememberQuestions(); }}>
           <div className="research-detail-heading"><h2>研究问答</h2><button type="button" className="research-icon-button" aria-label="关闭研究问答" onClick={closeQuestions}><X size={18} /></button></div>
           <ResearchThreads threads={threads.filter((item) => (item.stock_code || "") === code)} threadId={threadId} asking={asking} deletingThreadId={deletingThreadId} deleteCandidateId={deleteCandidateId}
             createThread={() => void createQuestionThread()} deleteThread={(thread) => void deleteThread(thread)}
@@ -749,6 +797,9 @@ function EventGroup(props: {
   tone: string;
   messages: ResearchMessage[];
   selectedId: string | null;
+  mobile: boolean;
+  showStock: boolean;
+  navigateEvent: (event: ReactKeyboardEvent<HTMLButtonElement>, id: string) => void;
   selectEvent: (message: ResearchMessage) => void;
   setEventRef: (id: string, element: HTMLButtonElement | null) => void;
   pushCitation: (citation: ResearchCitation) => void;
@@ -769,22 +820,19 @@ function EventGroup(props: {
           aria-expanded={selected}
           className={`research-event ${sentimentClass(message.sentiment)}${message.unread ? " unread" : ""}${selected ? " selected" : ""}`}
           onClick={() => props.selectEvent(message)}
-          onKeyDown={(event) => {
-            if (event.key === "Escape" && selected) {
-              event.preventDefault();
-              props.selectEvent(message);
-            }
-          }}>
-          <span className={`research-dot research-event-dot-desktop ${message.unread ? "unread" : "neutral"}`} aria-label={message.unread ? "未读" : undefined} />
+          onKeyDown={(event) => props.navigateEvent(event, message.id)}>
+          <span className={`research-dot research-event-dot-desktop ${message.unread ? "unread" : "neutral"}`} aria-hidden="true" />
           <span className="research-event-content">
             <strong>{message.title}</strong>
             {!selected && summary ? <span className="research-event-summary">{summary}</span> : null}
             <span className="research-event-meta">
+              {props.showStock && message.stock_code && <span className="research-event-stock">{message.stock_code}</span>}
               <span className="research-source-name">{message.source_name}</span>
               <time>{message.published_at ? `发布 ${formatNewsTime(message.published_at) || "时间未记录"}` : "发布时间未记录"}</time>
               {message.unread && <span className="research-unread-label">未读</span>}
             </span>
           </span>
+          <ChevronRight className="research-event-chevron" size={16} aria-hidden="true" />
         </button>
         {selected && <div className="research-event-detail">
           {summary ? <p>{summary}</p> : null}
@@ -808,6 +856,8 @@ function EventGroup(props: {
               </button>)}
             </div>
           </div> : null}
+          {props.mobile && <button type="button" className="research-ghost-button research-event-back"
+            onClick={() => props.selectEvent(message)}><ChevronLeft size={16} aria-hidden="true" />返回消息列表</button>}
         </div>}
       </div>;
     })}
@@ -857,6 +907,7 @@ function InboxPanel(props: {
         aria-label="关闭收件箱" title="关闭" onClick={props.close}><X size={17} /></button>
     </div>
     <button type="button" className={`research-stock-row${!props.code ? " active" : ""}`}
+      aria-current={!props.code ? "true" : undefined}
       onClick={() => props.setCode("")}>
       <span><strong>全部消息</strong></span>
       {props.unread > 0 && <b>{props.unread}</b>}
@@ -868,6 +919,7 @@ function InboxPanel(props: {
       return <div className={`research-stock-row-wrap${props.code === stockCode ? " active" : ""}`} key={stockCode}>
       <button type="button"
         className={`research-stock-row${props.code === stockCode ? " active" : ""}`}
+        aria-current={props.code === stockCode ? "true" : undefined}
         onClick={() => props.setCode(stockCode)}>
         <span><strong>{item.name || stockCode}</strong><small>{stockCode}</small></span>
         {unread > 0 && <b>{unread}</b>}
@@ -953,7 +1005,7 @@ function EvidencePanel(props: {
     aria-label="引用证据检查器">
     <span className="research-sheet-handle" aria-hidden="true" />
     <div className="research-pane-heading">
-      <div><span>证据检查器</span><strong>原文可回溯</strong></div>
+      <div><span>证据检查器</span><strong>{props.citation?.unavailable ? "历史摘录" : "原文可回溯"}</strong></div>
       {props.citation && <div className="research-citation-history" aria-label="引用历史">
         <button type="button" aria-label="上一条证据" title="上一条证据"
           disabled={props.citationIndex <= 0} onClick={props.onPrevious}><ChevronLeft size={15} /></button>

@@ -22,10 +22,13 @@ describe("observation interaction computation", () => {
 
   beforeEach(() => {
     vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
-    vi.stubGlobal("window", { location: { href: "http://localhost/" } });
+    vi.stubGlobal("window", {
+      location: { href: "http://localhost/" },
+      addEventListener: vi.fn(), removeEventListener: vi.fn(),
+    });
     vi.stubGlobal("document", {
       addEventListener: () => undefined, removeEventListener: () => undefined,
-      documentElement: { classList: { toggle: () => undefined, remove: () => undefined } },
+      documentElement: { classList: { add: vi.fn(), remove: vi.fn() } },
     });
   });
 
@@ -71,6 +74,107 @@ describe("observation interaction computation", () => {
     expect(renderer!.root.findAllByProps({ className: "kline-inspector" })).toHaveLength(1);
     // The 96 visible candles may be read again; the 2,000 historical candles must not be.
     expect(reads).toBeLessThan(1_000);
+  });
+
+  it("tracks mouse inspection across both axes and pins a candle until cleared", async () => {
+    const { TrendCharts } = await import("./ObserveCharts");
+    await act(async () => { renderer = create(<TrendCharts series={buildSeries(80)} />); });
+    const root = renderer!.root;
+    const svg = root.findByProps({ className: "kline-plot kline-market-plot" });
+    const target = {
+      getBoundingClientRect: () => ({ left: 0, width: 1180 }),
+      setPointerCapture: vi.fn(), hasPointerCapture: () => true, releasePointerCapture: vi.fn(),
+    };
+    const event = { pointerId: 1, pointerType: "mouse", clientX: 10, clientY: 0, currentTarget: target, preventDefault: vi.fn() };
+    await act(async () => svg.props.onPointerMove(event));
+    const tooltip = () => root.findByProps({ role: "tooltip" });
+    expect(tooltip().findAllByType("span")[0].children.join("")).toContain("2020-01-01");
+    expect(root.findAllByProps({ className: "kline-inspector-line" })).toHaveLength(2);
+    expect(root.findByProps({ "aria-label": "均线" }).findByProps({ className: "ma-5" }).children.join("")).toBe("MA5 —");
+    await act(async () => svg.props.onPointerLeave());
+    expect(root.findAllByProps({ role: "tooltip" })).toHaveLength(0);
+    await act(async () => { svg.props.onPointerDown(event); svg.props.onPointerUp(event); });
+    await act(async () => svg.props.onPointerMove({ ...event, clientX: 1150 }));
+    expect(tooltip().findAllByType("span")[0].children.join("")).toContain("2020-01-01");
+    await act(async () => svg.props.onKeyDown({ key: "ArrowRight", preventDefault: vi.fn() }));
+    expect(tooltip().findAllByType("span")[0].children.join("")).toContain("2020-01-02");
+    await act(async () => svg.props.onKeyDown({ key: "Escape", stopPropagation: vi.fn() }));
+    expect(root.findAllByProps({ role: "tooltip" })).toHaveLength(0);
+  });
+
+  it("relabels the legend and clears the selected candle on a period change", async () => {
+    const { TrendCharts } = await import("./ObserveCharts");
+    await act(async () => { renderer = create(<TrendCharts series={buildSeries(100)} />); });
+    const root = renderer!.root;
+    const plot = root.findByProps({ className: "kline-plot kline-market-plot" });
+    await act(async () => plot.props.onKeyDown({ key: "Home", preventDefault: vi.fn() }));
+    expect(root.findByProps({ role: "tooltip" })).toBeTruthy();
+    await act(async () => root.findByProps({ role: "tab", children: "周K" }).props.onClick());
+    expect(root.findAllByProps({ role: "tooltip" })).toHaveLength(0);
+    expect(root.findByProps({ "aria-label": "均线" }).findAllByType("span")[0].children.join("")).toContain("周K");
+    expect(root.findAllByProps({ className: "kline-body" }).length).toBeLessThan(20);
+  });
+
+  it("retains sub-cent HK quotes in the chart and inspected prices", async () => {
+    const { TrendCharts } = await import("./ObserveCharts");
+    const series = buildSeries(5).map(point => ({ ...point, open: 0.004, high: 0.006, low: 0.003, close: 0.005 }));
+    await act(async () => { renderer = create(<TrendCharts series={series} market="hk" />); });
+    const root = renderer!.root;
+    expect(root.findByProps({ className: "kline-last-price kline-flat" }).findByType("text").children).toEqual(["0.005"]);
+    const plot = root.findByProps({ className: "kline-plot kline-market-plot" });
+    await act(async () => plot.props.onKeyDown({ key: "End", preventDefault: vi.fn() }));
+    expect(root.findByProps({ role: "tooltip" }).findAllByType("span").map(span => span.children.join(""))).toContain("收 0.005");
+  });
+
+  it("shows an actionable empty state without inactive controls for partial daily data", async () => {
+    const { TrendCharts } = await import("./ObserveCharts");
+    const series = buildSeries(2);
+    series[1].open = undefined;
+    await act(async () => { renderer = create(<TrendCharts series={series} />); });
+    expect(renderer!.root.findByProps({ role: "status" }).findByType("span").children.join("")).toContain("完整日 K 1 条");
+    expect(renderer!.root.findAllByType("button")).toHaveLength(0);
+  });
+
+  it("fits grid, candles and labels to the measured plot after resizing the desk", async () => {
+    const { TrendCharts } = await import("./ObserveCharts");
+    let resize!: (entries: { contentRect: { width: number; height: number } }[]) => void;
+    const disconnect = vi.fn();
+    vi.stubGlobal("ResizeObserver", class {
+      constructor(callback: typeof resize) { resize = callback; }
+      observe() {}
+      disconnect = disconnect;
+    });
+    await act(async () => {
+      renderer = create(<TrendCharts series={buildSeries(100)} />, { createNodeMock: () => ({}) });
+    });
+    const root = renderer!.root;
+    for (const width of [820, 320]) {
+      await act(async () => resize([{ contentRect: { width, height: 480 } }]));
+      const plot = root.findByProps({ className: "kline-plot kline-market-plot" });
+      expect(plot.props.viewBox).toBe(`0 0 ${width} 480`);
+      const last = plot.findAllByProps({ className: "kline-body" }).at(-1)!;
+      const price = plot.find(node => node.type === "g" && node.props.className?.startsWith("kline-last-price ")).findByType("rect");
+      expect(last.props.x + last.props.width).toBeLessThan(price.props.x);
+      expect(price.props.x + price.props.width).toBe(width - 8);
+      expect(plot.findAllByProps({ className: "kline-grid-line" }).some(line => line.props.x1 === line.props.x2)).toBe(true);
+    }
+    await act(async () => renderer!.update(<TrendCharts series={[]} />));
+    expect(disconnect).toHaveBeenCalledOnce();
+  });
+
+  it("keeps the active period through fullscreen fallback and releases the scroll lock on exit", async () => {
+    const { TrendCharts } = await import("./ObserveCharts");
+    await act(async () => {
+      renderer = create(<TrendCharts series={buildSeries(80)} />, { createNodeMock: () => ({}) });
+    });
+    const root = renderer!.root;
+    await act(async () => root.findByProps({ role: "tab", children: "周K" }).props.onClick());
+    await act(async () => root.findByProps({ "aria-label": "全屏" }).props.onClick());
+    expect(root.findByProps({ "aria-label": "退出全屏" }).props["aria-pressed"]).toBe(true);
+    expect(document.documentElement.classList.add).toHaveBeenCalledWith("observe-chart-fullscreen");
+    await act(async () => root.findByProps({ "aria-label": "退出全屏" }).props.onClick());
+    expect(document.documentElement.classList.remove).toHaveBeenCalledWith("observe-chart-fullscreen");
+    expect(root.findByProps({ role: "tab", children: "周K" }).props["aria-selected"]).toBe(true);
   });
 
   it("refreshes prices and indicators when a new history snapshot arrives", async () => {

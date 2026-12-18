@@ -2,11 +2,11 @@
   display: inline-flex;
   width: auto;
   min-width: max-content;
-  height: var(--touch-dense);
+  height: var(--agent-secondary, 36px);
   align-items: center;
   justify-content: center;
   gap: 6px;
-  padding: 0 10px;
+  padding: 0 8px;
   color: var(--text-secondary);
   font-size: var(--fs-label);
   font-weight: 700;
@@ -16,6 +16,52 @@
 .agent-run-drawer-back,
 .agent-run-drawer-close {
   flex: 0 0 auto;
+}
+
+.agent-run-drawer-header .icon-button {
+  width: var(--agent-secondary, 36px);
+  min-width: var(--agent-secondary, 36px);
+  height: var(--agent-secondary, 36px);
+}
+
+.agent-run-drawer :is(.agent-review-tabs, .agent-run-scope) {
+  gap: 4px;
+  padding: 0;
+  background: transparent;
+  border: 0;
+}
+
+.agent-run-drawer :is(.agent-review-tabs button, .agent-run-scope-option, .agent-run-review, .agent-run-retry) {
+  min-height: var(--agent-primary, 40px);
+  padding: 0 12px;
+}
+
+.agent-run-drawer :is(.agent-review-tabs button[aria-selected="true"], .agent-run-scope-option[aria-pressed="true"]) {
+  background: var(--accent-soft);
+  color: var(--accent-text);
+  box-shadow: none;
+}
+
+.agent-run-list .agent-run-list-items {
+  gap: 0;
+}
+
+.agent-run-list-item .agent-run-select {
+  gap: 4px 8px;
+  padding: 12px 8px;
+  border: 0;
+  border-bottom: 1px solid var(--line-soft);
+  border-radius: 0;
+  background: transparent;
+}
+
+.agent-run-list-item .agent-run-select:hover,
+.agent-run-list-item .agent-run-select:focus-visible {
+  background: var(--surface-2);
+}
+
+.agent-run-drawer :is(.agent-run-select time, .agent-run-duration, .agent-run-metrics dd) {
+  font-family: var(--font-mono);
 }
 
 .agent-run-status-label {
@@ -34,7 +80,7 @@
   gap: 8px;
   min-width: 0;
   margin: 0;
-  padding: 9px 0;
+  padding: 8px 0;
   border-top: 1px solid var(--line-soft);
   border-bottom: 1px solid var(--line-soft);
 }
@@ -42,7 +88,7 @@
 .agent-run-metrics > div {
   display: grid;
   min-width: 0;
-  gap: 3px;
+  gap: 4px;
 }
 
 .agent-run-metrics dt {
@@ -75,11 +121,11 @@
 .agent-prompt-overlays > summary {
   display: flex;
   min-width: 0;
-  min-height: 44px;
+  min-height: var(--agent-secondary, 44px);
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
-  padding: 7px 14px;
+  gap: 8px;
+  padding: 8px 12px;
   color: var(--text);
   cursor: pointer;
 }
@@ -94,7 +140,7 @@
   min-width: 0;
   align-items: start;
   gap: 8px 12px;
-  padding: 10px 14px;
+  padding: 8px 12px;
 }
 
 .agent-prompt-overlay + .agent-prompt-overlay {
@@ -104,7 +150,7 @@
 .agent-prompt-overlay-copy {
   display: grid;
   min-width: 0;
-  gap: 3px;
+  gap: 4px;
 }
 
 .agent-prompt-overlay-copy strong {
@@ -131,7 +177,7 @@
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding: 6px 14px;
+  padding: 8px 12px;
   color: var(--warning);
   font-size: var(--fs-caption);
 }

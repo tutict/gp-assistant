@@ -1,5 +1,4 @@
 import { useWorkspaceState, useWorkspaceStatus, useWorkspaceStore } from "../../hooks/useWorkspace";
-import { useMediaQuery } from "../../hooks/useMediaQuery";
 import { formatLocalDataError, localDataPreview, localDataSummary } from "../../lib/localData";
 import { memo, useEffect, useId, useMemo, useRef, useState } from "react";
 import type { AdaptiveScreenRequest, BacktestResult, DataStatus, EquityPoint, StockItem, VolatilitySnapshot, WatchlistItem } from "../../types";
@@ -81,8 +80,7 @@ export function BacktestPanel({ criteria, watchlist, preferredSource, onPreferre
   const [resultSignature, setResultSignature] = useState("");
   const [completedConditions, setCompletedConditions] = useState<CompletedBacktestConditions | null>(null);
   const [parametersExpanded, setParametersExpanded] = useState(true);
-  const mobileLayout = useMediaQuery("(max-width: 768px)");
-  const parametersCollapsed = mobileLayout && Boolean(result) && !parametersExpanded;
+  const parametersCollapsed = Boolean(result) && !parametersExpanded;
   const parameterGroupsId = useId();
   const resultHeadingId = useId();
   const resultHeadingRef = useRef<HTMLHeadingElement>(null);
@@ -262,7 +260,8 @@ export function BacktestPanel({ criteria, watchlist, preferredSource, onPreferre
     ? [selectedIndustry, ...availableIndustries]
     : availableIndustries;
   const canEditCriteria = source === "criteria" && !adaptiveScreenSpec;
-  const runLabel = loading ? "回测计算中..." : result && resultSignature !== parameterSignature ? "重新回测" : "运行回测";
+  const parametersChanged = Boolean(result) && resultSignature !== parameterSignature;
+  const runLabel = parametersChanged ? "重新回测" : "运行回测";
   const activeStrategyMode = market === "hk" ? "candidate_snapshot" : strategyMode;
   const strategyDescription = activeStrategyMode === "walk_forward"
     ? "使用历史快照做滚动验证。"
@@ -278,66 +277,56 @@ export function BacktestPanel({ criteria, watchlist, preferredSource, onPreferre
   );
 
   return (
-    <div className="panel-container">
-        <div className="backtest-context">
-        <div className="backtest-context-head">
-          <span>{source === "watchlist" ? "自选股" : "当前条件"}</span>
-          <strong>{sourceText}</strong>
-        </div>
-        <div className="backtest-context-controls">
-          <div className="backtest-source-switch" role="group" aria-label="回测股票来源">
-            <button
+    <div className="panel-container backtest-desk">
+      <section className="backtest-parameter-panel" aria-label="回测参数">
+        <header className="backtest-context">
+          {result ? (
+            <h3 className="backtest-result-heading" id={resultHeadingId} ref={resultHeadingRef} tabIndex={-1}>回测结果</h3>
+          ) : <h3>回测参数</h3>}
+          {!parametersCollapsed && (
+            <div className="backtest-context-controls">
+              <div className="backtest-source-switch" role="group" aria-label="回测股票来源">
+                {(["criteria", "watchlist"] as const).map((option) => (
+                  <button
+                    key={option}
+                    type="button"
+                    className={`source-toggle ${source === option ? "active" : ""}`}
+                    aria-pressed={source === option}
+                    disabled={loading}
+                    onClick={() => selectSource(option)}
+                  >
+                    {option === "criteria" ? "当前条件" : "自选股"}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+          <div className="backtest-actions">
+            {result && <button
               type="button"
-              className={`source-toggle ${source === "criteria" ? "active" : ""}`}
-              aria-pressed={source === "criteria"}
+              className="backtest-parameter-toggle"
+              aria-expanded={!parametersCollapsed}
+              aria-controls={parameterGroupsId}
               disabled={loading}
-              onClick={() => selectSource("criteria")}
-            >
-              当前条件
-            </button>
-            <button
-              type="button"
-              className={`source-toggle ${source === "watchlist" ? "active" : ""}`}
-              aria-pressed={source === "watchlist"}
-              disabled={loading}
-              onClick={() => selectSource("watchlist")}
-            >
-              自选股
-            </button>
+              onClick={() => setParametersExpanded((current) => !current)}
+            >{parametersCollapsed ? "调整参数" : "收起参数"}</button>}
+            <LocalFirstRunControl
+              action="回测"
+              loading={loading}
+              onRun={() => void run()}
+              loadingLabel="回测计算中..."
+              cacheRunLabel={runLabel}
+              buttonClassName="backtest-run-button"
+              ariaLabel={loading ? "运行回测" : runLabel}
+            />
           </div>
-          <LocalFirstRunControl action="回测" loading={loading} onRun={() => void run()} loadingLabel="回测计算中..." cacheRunLabel={result && resultSignature !== parameterSignature ? "重新回测" : "运行回测"} buttonClassName="backtest-run-button" ariaLabel={loading ? "运行回测" : runLabel} />
-        </div>
-      </div>
-      {result && resultSignature !== parameterSignature && (
-        <p className="backtest-stale-notice" role="status">参数已修改，结果待更新</p>
-      )}
-
-      <section className="backtest-parameter-panel" aria-labelledby="backtest-parameters-title">
-        <header className="backtest-parameter-heading">
-          <h3 id="backtest-parameters-title">回测参数</h3>
-          {mobileLayout && result && <button
-            type="button"
-            className="backtest-parameter-toggle"
-            aria-expanded={!parametersCollapsed}
-            aria-controls={parameterGroupsId}
-            disabled={loading}
-            onClick={() => setParametersExpanded((current) => !current)}
-          >{parametersCollapsed ? "调整参数" : "收起参数"}</button>}
         </header>
-        {completedConditions && <div className="backtest-completed-summary">
-          <dl className="backtest-completed-conditions" aria-label="已完成回测条件">
-            <div><dt>股票范围</dt><dd>{completedConditions.scope}</dd></div>
-            <div><dt>回测区间</dt><dd>{completedConditions.dates}</dd></div>
-            <div><dt>回测方式</dt><dd>{completedConditions.mode}</dd></div>
-            <div><dt>单次成本</dt><dd>{completedConditions.cost}</dd></div>
-          </dl>
-          {parametersCollapsed && <><p className="workspace-boundary">{researchBoundary}</p>{hkHistoryLimits}</>}
-        </div>}
+        {parametersChanged && <p className="backtest-stale-notice" role="status">参数已修改，结果待更新</p>}
         <div className="backtest-parameter-groups" id={parameterGroupsId} hidden={parametersCollapsed}>
           <section className="criteria-field-group backtest-field-group">
             <header>
               <strong>股票范围</strong>
-              <span>行业与市场</span>
+              <span className="backtest-context-head">{sourceText}</span>
             </header>
             {canEditCriteria ? (
               <div className="backtest-field-grid backtest-scope-fields">
@@ -363,18 +352,13 @@ export function BacktestPanel({ criteria, watchlist, preferredSource, onPreferre
                   </select>
                 </div>
               </div>
-            ) : (
-              <p className="backtest-field-summary">
-                {source === "watchlist" ? `当前使用 ${watchlist.length} 只自选股` : "股票范围由自适应波段方案确定"}
-              </p>
-            )}
+            ) : source === "criteria" ? (
+              <p className="backtest-field-summary">股票范围由自适应波段方案确定</p>
+            ) : null}
           </section>
 
           <section className="criteria-field-group backtest-field-group">
-            <header>
-              <strong>回测区间</strong>
-              <span>历史日期</span>
-            </header>
+            <header><strong>回测区间</strong></header>
             <div className="backtest-field-grid backtest-date-fields">
               <div className="form-row">
                 <label htmlFor="btStart">开始日期</label>
@@ -390,7 +374,7 @@ export function BacktestPanel({ criteria, watchlist, preferredSource, onPreferre
           <section className="criteria-field-group backtest-field-group">
             <header>
               <strong>组合设置</strong>
-              <span>持有、调仓与基准</span>
+              <span className="backtest-field-note" role="status">{strategyDescription}</span>
             </header>
             <div className="backtest-field-grid backtest-portfolio-fields">
               <div className="form-row">
@@ -428,13 +412,23 @@ export function BacktestPanel({ criteria, watchlist, preferredSource, onPreferre
                 <input id="btCostBps" type="number" min="0" max="500" value={costBps} disabled={loading} onChange={(e) => setCostBps(Number(e.target.value) || 0)} />
               </div>
             </div>
-            <p className="backtest-field-note" role="status">{strategyDescription}</p>
           </section>
-          <p className="backtest-parameter-boundary workspace-boundary">
-            {researchBoundary}
-          </p>
-          {hkHistoryLimits}
+          {!completedConditions && <>
+            <p className="backtest-parameter-boundary workspace-boundary">{researchBoundary}</p>
+            {hkHistoryLimits}
+          </>}
         </div>
+        {completedConditions && <div className="backtest-completed-summary">
+          {(!parametersCollapsed || parametersChanged) && <strong>已完成回测条件</strong>}
+          <dl className="backtest-completed-conditions" aria-label="已完成回测条件">
+            <div><dt>股票范围</dt><dd>{completedConditions.scope}</dd></div>
+            <div><dt>回测区间</dt><dd>{completedConditions.dates}</dd></div>
+            <div><dt>回测方式</dt><dd>{completedConditions.mode}</dd></div>
+            <div><dt>单次成本</dt><dd>{completedConditions.cost}</dd></div>
+          </dl>
+          <p className="workspace-boundary">{researchBoundary}</p>
+          {hkHistoryLimits}
+        </div>}
       </section>
       <div className="panel-result">
         {error && <PanelFeedback
@@ -447,7 +441,6 @@ export function BacktestPanel({ criteria, watchlist, preferredSource, onPreferre
         />}
         {loading && !error && <PanelFeedback kind="loading" compact={Boolean(result)} description={market === "hk" ? "正在准备港股日线并计算组合表现..." : "正在计算组合表现..."} />}
         {result && <section aria-labelledby={resultHeadingId} aria-busy={loading}>
-          <h3 className="backtest-result-heading" id={resultHeadingId} ref={resultHeadingRef} tabIndex={-1}>回测结果</h3>
           <BacktestResultView result={result} watchlist={watchlist} />
         </section>}
         {!result && !loading && !error && <PanelFeedback kind="empty" description="选择股票来源并设置参数后运行回测。" />}
@@ -534,8 +527,10 @@ export function BacktestResultView({ result, watchlist = [] }: { result: Backtes
   return (
     <div className="backtest-result">
       {pitReport && <p className="backtest-stale-notice">{pitReport.realData ? "真实 PIT 数据声明" : "合成样例 · 不提供真实收益证据"}</p>}
-      {result.adaptive_release_gate && !result.adaptive_release_gate.passed && (
-        <p className="backtest-stale-notice" role="status">验证门槛尚未全部通过，请查看验证明细。</p>
+      {result.adaptive_release_gate && (
+        result.adaptive_release_gate.passed
+          ? <p className="backtest-gate-summary" role="status">自适应波段发布门槛已全部通过。</p>
+          : <p className="backtest-stale-notice" role="status">验证门槛尚未全部通过，请查看验证明细。</p>
       )}
       {(dataPreview || result.parameter_set_id || result.scoring_revision || pitReport) && (
         <details className="compact-context">
@@ -552,119 +547,123 @@ export function BacktestResultView({ result, watchlist = [] }: { result: Backtes
         </details>
       )}
       <div className="backtest-result-tabs" role="tablist" aria-label="回测结果视图">
-        {[["overview","结果概览"],["volatility","波动率分析"],["validation","验证明细"]].map(([key,label]) => <button type="button" role="tab" key={key} id={`${tabPrefix}-${key}-tab`} aria-selected={resultTab === key} aria-controls={`${tabPrefix}-${key}`} onClick={()=>setResultTab(key)}>{label}</button>)}
+        {[["overview", "结果概览"], ["volatility", "波动率分析"], ["validation", "验证明细"]].map(([key, label]) => (
+          <button
+            type="button"
+            role="tab"
+            key={key}
+            id={`${tabPrefix}-${key}-tab`}
+            aria-selected={resultTab === key}
+            aria-controls={`${tabPrefix}-${key}`}
+            onClick={() => setResultTab(key)}
+          >{label}</button>
+        ))}
       </div>
-      <div role="tabpanel" id={`${tabPrefix}-overview`} aria-labelledby={`${tabPrefix}-overview-tab`} hidden={resultTab !== "overview"}>
-      <div className="metric-strip">
-        <div className="metric metric-hero"><span>总收益</span><strong className={(metrics.total_return ?? 0) > 0 ? "positive" : (metrics.total_return ?? 0) < 0 ? "negative" : undefined}>{formatSignedPercent((metrics.total_return ?? 0) * 100)}</strong></div>
-        <div className="metric"><span>年化收益</span><strong className={(metrics.annualized_return ?? 0) > 0 ? "positive" : (metrics.annualized_return ?? 0) < 0 ? "negative" : undefined}>{metrics.annualized_return != null ? formatSignedPercent(metrics.annualized_return * 100) : "--"}</strong></div>
-        <div className="metric"><span>最大回撤</span><strong className={(metrics.max_drawdown ?? 0) < 0 ? "negative" : undefined}>{metrics.max_drawdown != null ? formatSignedPercent(metrics.max_drawdown * 100) : "--"}</strong></div>
-        <div className="metric"><span>超额收益</span><strong className={(metrics.excess_return ?? 0) > 0 ? "positive" : (metrics.excess_return ?? 0) < 0 ? "negative" : undefined}>{metrics.excess_return != null ? formatSignedPercent(metrics.excess_return * 100) : "--"}</strong></div>
-        <div className="metric"><span title="前 N 只入选股票中满足回测有效标准的比例">选股命中率 Precision@N</span><strong>{metrics.precision_at_n != null ? formatPercent(metrics.precision_at_n * 100) : "--"}</strong></div>
-      </div>
-
-      {equityPointCount >= 2 ? (
-        <section className="backtest-primary-chart">
+      <div className="backtest-overview" role="tabpanel" id={`${tabPrefix}-overview`} aria-labelledby={`${tabPrefix}-overview-tab`} hidden={resultTab !== "overview"}>
+        {equityPointCount >= 2 ? (
           <EquityCurveChart
             portfolio={result.equity_curve}
             benchmark={result.benchmark_curve ?? []}
             symbolCount={metrics.num_stocks ?? result.symbols?.length ?? 0}
           />
+        ) : null}
+        {equityPointCount === 1 ? (
+          <p className="backtest-chart-empty">有效交易日不足，暂不绘制净值曲线。</p>
+        ) : null}
+        <div className="metric-strip">
+          <div className="metric metric-hero"><span>总收益</span><strong className={(metrics.total_return ?? 0) > 0 ? "positive" : (metrics.total_return ?? 0) < 0 ? "negative" : undefined}>{formatSignedPercent((metrics.total_return ?? 0) * 100)}</strong></div>
+          <div className="metric"><span>年化收益</span><strong className={(metrics.annualized_return ?? 0) > 0 ? "positive" : (metrics.annualized_return ?? 0) < 0 ? "negative" : undefined}>{metrics.annualized_return != null ? formatSignedPercent(metrics.annualized_return * 100) : "--"}</strong></div>
+          <div className="metric"><span>最大回撤</span><strong className={(metrics.max_drawdown ?? 0) < 0 ? "negative" : undefined}>{metrics.max_drawdown != null ? formatSignedPercent(metrics.max_drawdown * 100) : "--"}</strong></div>
+          <div className="metric"><span>超额收益</span><strong className={(metrics.excess_return ?? 0) > 0 ? "positive" : (metrics.excess_return ?? 0) < 0 ? "negative" : undefined}>{metrics.excess_return != null ? formatSignedPercent(metrics.excess_return * 100) : "--"}</strong></div>
+          <div className="metric"><span title="前 N 只入选股票中满足回测有效标准的比例">选股命中率 Precision@N</span><strong>{metrics.precision_at_n != null ? formatPercent(metrics.precision_at_n * 100) : "--"}</strong></div>
+        </div>
+        <section className="backtest-comparison">
+          <div><span>股票数</span><strong>{metrics.num_stocks ?? result.symbols?.length ?? 0}</strong></div>
+          <div><span>基准</span><strong>{result.benchmark_symbols?.length || "未启用"}</strong></div>
+          <div><span>交易成本</span><strong>{formatMoney(metrics.total_transaction_cost)}</strong></div>
+          <div><span>{metrics.annualized_turnover === undefined ? "换手" : "年化换手"}</span><strong>{formatNumber(metrics.annualized_turnover ?? metrics.total_turnover)}</strong></div>
+          <div><span>调仓次数</span><strong>{metrics.rebalance_count ?? 0}</strong></div>
+          <div><span>样本外折数</span><strong>{metrics.oos_fold_count ?? 0}</strong></div>
+          <div><span>方式</span><strong>{backtestStrategyLabel(metrics.strategy_mode)}</strong></div>
         </section>
-      ) : null}
-      {equityPointCount === 1 ? (
-        <p className="backtest-chart-empty">有效交易日不足，暂不绘制净值曲线。</p>
-      ) : null}
-
-      <section className="backtest-comparison">
-        <div><span>股票数</span><strong>{metrics.num_stocks ?? result.symbols?.length ?? 0}</strong></div>
-        <div><span>基准</span><strong>{result.benchmark_symbols?.length || "未启用"}</strong></div>
-        <div><span>交易成本</span><strong>{formatMoney(metrics.total_transaction_cost)}</strong></div>
-        <div><span>{metrics.annualized_turnover === undefined ? "换手" : "年化换手"}</span><strong>{formatNumber(metrics.annualized_turnover ?? metrics.total_turnover)}</strong></div>
-        <div><span>调仓次数</span><strong>{metrics.rebalance_count ?? 0}</strong></div>
-        <div><span>样本外折数</span><strong>{metrics.oos_fold_count ?? 0}</strong></div>
-        <div><span>方式</span><strong>{backtestStrategyLabel(metrics.strategy_mode)}</strong></div>
-      </section>
-
-      </div>
-      <div role="tabpanel" id={`${tabPrefix}-validation`} aria-labelledby={`${tabPrefix}-validation-tab`} hidden={resultTab !== "validation"}>
-      {result.adaptive_release_gate && (
-        <section className="backtest-holdings">
-          <header>
-            <span>自适应波段发布门槛</span>
-            <strong>{result.adaptive_release_gate.passed ? "全部通过" : "暂不切换默认"}</strong>
-          </header>
-          {result.legacy_balanced_backtest && (
-            <p>
-              同样本旧 balanced 年化 {
-                result.legacy_balanced_backtest.metrics.annualized_return != null
-                  ? formatSignedPercent(result.legacy_balanced_backtest.metrics.annualized_return * 100)
-                  : "--"
-              } · 新版年化 {
-                metrics.annualized_return != null
-                  ? formatSignedPercent(metrics.annualized_return * 100)
-                  : "--"
-              }
-            </p>
-          )}
-          <div className="backtest-fold-list">
-            {result.adaptive_release_gate.checks.map((check) => (
-              <div className="backtest-fold-row" key={check.key}>
-                <span><b>{releaseGateLabel(check.key)}</b><small>{check.requirement}</small></span>
-                <strong className={`backtest-gate-status ${check.passed ? "passed" : "failed"}`}>
-                  {check.passed ? "通过" : check.actual == null ? "待采集" : "未通过"}
-                </strong>
-              </div>
-            ))}
-          </div>
-        </section>
-      )}
-
-      {result.walk_forward_folds?.length ? (
-        <section className="backtest-holdings">
-          <header><span>样本外逐折结果</span><strong>{metrics.oos_fold_count ?? 0}</strong></header>
-          <div className="backtest-fold-list">
-            {result.walk_forward_folds.map((fold) => (
-              <div className="backtest-fold-row" key={`${fold.selection_date}-${fold.evaluation_end_date || "pending"}`}>
-                <span>
-                  <b>
-                    {fold.signal_date ? `${fold.signal_date} 信号 → ` : ""}
-                    {fold.selection_date} 成交 → {fold.evaluation_end_date || "待评估"}
-                  </b>
-                  <small>入选 {fold.selected_symbols.length} · 精度分母 {fold.evaluated_selection_count}/{fold.eligible_symbol_count}</small>
-                </span>
-                <span>
-                  <b>{fold.precision_at_n != null ? `Precision ${formatPercent(fold.precision_at_n * 100)}` : "Precision --"}</b>
-                  <small>超额 {fold.average_excess_return != null ? formatSignedPercent(fold.average_excess_return * 100) : "--"}</small>
-                </span>
-              </div>
-            ))}
-          </div>
-        </section>
-      ) : null}
-
-      <RawJson result={result} />
+        {result.symbols?.length ? (
+          <section className="backtest-holdings">
+            <header><span>{result.strategy_mode === "walk_forward" ? "滚动入选标的" : "标的"}</span><strong>{result.symbols.length}</strong></header>
+            <ul className="symbol-strip">
+              {result.symbols.map((symbol) => (
+                <li className="symbol-chip" key={symbol}>{symbolDisplayLabel(symbol, symbolNames)}</li>
+              ))}
+            </ul>
+          </section>
+        ) : null}
       </div>
       <div role="tabpanel" id={`${tabPrefix}-volatility`} aria-labelledby={`${tabPrefix}-volatility-tab`} hidden={resultTab !== "volatility"}>
-      <VolatilityDiagnostics
-        snapshots={result.volatility_snapshots ?? []}
-        emptyMessage={result.volatility_message}
-        symbolNames={symbolNames}
-      />
-
+        <VolatilityDiagnostics
+          snapshots={result.volatility_snapshots ?? []}
+          emptyMessage={result.volatility_message}
+          symbolNames={symbolNames}
+        />
       </div>
-      <div hidden={resultTab !== "overview"}>
-      {result.symbols?.length ? (
-        <section className="backtest-holdings">
-          <header><span>{result.strategy_mode === "walk_forward" ? "滚动入选标的" : "标的"}</span><strong>{result.symbols.length}</strong></header>
-          <ul className="symbol-strip">
-            {result.symbols.map((symbol) => (
-              <li className="symbol-chip" key={symbol}>{symbolDisplayLabel(symbol, symbolNames)}</li>
-            ))}
-          </ul>
-        </section>
-      ) : null}
+      <div role="tabpanel" id={`${tabPrefix}-validation`} aria-labelledby={`${tabPrefix}-validation-tab`} hidden={resultTab !== "validation"}>
+        {!result.adaptive_release_gate && !result.walk_forward_folds?.length && (
+          <p className="backtest-chart-empty">本次回测没有发布门槛或逐折验证数据。</p>
+        )}
+        {result.adaptive_release_gate && (
+          <section className="backtest-holdings">
+            <header>
+              <span>自适应波段发布门槛</span>
+              <strong>{result.adaptive_release_gate.passed ? "全部通过" : "暂不切换默认"}</strong>
+            </header>
+            {result.legacy_balanced_backtest && (
+              <p>
+                同样本旧 balanced 年化 {
+                  result.legacy_balanced_backtest.metrics.annualized_return != null
+                    ? formatSignedPercent(result.legacy_balanced_backtest.metrics.annualized_return * 100)
+                    : "--"
+                } · 新版年化 {
+                  metrics.annualized_return != null
+                    ? formatSignedPercent(metrics.annualized_return * 100)
+                    : "--"
+                }
+              </p>
+            )}
+            <div className="backtest-fold-list">
+              {result.adaptive_release_gate.checks.map((check) => (
+                <div className="backtest-fold-row" key={check.key}>
+                  <span><b>{releaseGateLabel(check.key)}</b><small>{check.requirement}</small></span>
+                  <strong className={`backtest-gate-status ${check.passed ? "passed" : "failed"}`}>
+                    {check.passed ? "通过" : check.actual == null ? "待采集" : "未通过"}
+                  </strong>
+                </div>
+              ))}
+            </div>
+          </section>
+        )}
 
+        {result.walk_forward_folds?.length ? (
+          <section className="backtest-holdings">
+            <header><span>样本外逐折结果</span><strong>{metrics.oos_fold_count ?? 0}</strong></header>
+            <div className="backtest-fold-list">
+              {result.walk_forward_folds.map((fold) => (
+                <div className="backtest-fold-row" key={`${fold.selection_date}-${fold.evaluation_end_date || "pending"}`}>
+                  <span>
+                    <b>
+                      {fold.signal_date ? `${fold.signal_date} 信号 → ` : ""}
+                      {fold.selection_date} 成交 → {fold.evaluation_end_date || "待评估"}
+                    </b>
+                    <small>入选 {fold.selected_symbols.length} · 精度分母 {fold.evaluated_selection_count}/{fold.eligible_symbol_count}</small>
+                  </span>
+                  <span>
+                    <b>{fold.precision_at_n != null ? `Precision ${formatPercent(fold.precision_at_n * 100)}` : "Precision --"}</b>
+                    <small>超额 {fold.average_excess_return != null ? formatSignedPercent(fold.average_excess_return * 100) : "--"}</small>
+                  </span>
+                </div>
+              ))}
+            </div>
+          </section>
+        ) : null}
+
+        <RawJson result={result} />
       </div>
       {result.notes?.length ? <div className="notes">{result.notes.map((note) => <p key={note}>{note}</p>)}</div> : null}
 
@@ -839,15 +838,6 @@ const VolatilityDiagnostics = memo(function VolatilityDiagnostics({
   );
 });
 
-const EQUITY_CHART = {
-  width: 760,
-  height: 210,
-  left: 46,
-  right: 748,
-  top: 14,
-  bottom: 190,
-} as const;
-
 interface NormalizedEquityPoint {
   date: string;
   value: number;
@@ -894,15 +884,11 @@ function EquityCurveChart({
     const visibleRange = Math.max(rawMax - rawMin, 4);
     const min = Math.max(0, rawMin - visibleRange * 0.12);
     const max = rawMax + visibleRange * 0.12;
-    const plotWidth = EQUITY_CHART.right - EQUITY_CHART.left;
-    const plotHeight = EQUITY_CHART.bottom - EQUITY_CHART.top;
-    const xForDate = (date: string) => {
-      const index = dateIndexes.get(date) ?? 0;
-      return EQUITY_CHART.left + (index / Math.max(dates.length - 1, 1)) * plotWidth;
-    };
-    const yForValue = (value: number) => EQUITY_CHART.top + ((max - value) / (max - min)) * plotHeight;
+    // The SVG traces and HTML cursor share percentage coordinates. Labels keep their native size.
+    const xForDate = (date: string) => ((dateIndexes.get(date) ?? 0) / Math.max(dates.length - 1, 1)) * 100;
+    const yForValue = (value: number) => ((max - value) / (max - min)) * 100;
     const pointsFor = (series: NormalizedEquityPoint[]) => series
-      .map((point) => `${xForDate(point.date).toFixed(2)},${yForValue(point.value).toFixed(2)}`)
+      .map((point) => `${xForDate(point.date).toFixed(4)},${yForValue(point.value).toFixed(4)}`)
       .join(" ");
     const ticks = Array.from({ length: 5 }, (_, index) => max - ((max - min) * index) / 4);
 
@@ -920,29 +906,22 @@ function EquityCurveChart({
     };
   }, [benchmark, portfolio]);
   const [activeIndex, setActiveIndex] = useState<number | null>(null);
+  const tooltipId = useId();
 
   if (chart.portfolioSeries.length < 2 || chart.dates.length < 2) return null;
 
   const updateActivePoint = (clientX: number, bounds: DOMRect) => {
-    const chartX = ((clientX - bounds.left) / Math.max(bounds.width, 1)) * EQUITY_CHART.width;
-    const ratio = Math.max(0, Math.min(
-      1,
-      (chartX - EQUITY_CHART.left) / (EQUITY_CHART.right - EQUITY_CHART.left),
-    ));
+    const ratio = Math.max(0, Math.min(1, (clientX - bounds.left) / Math.max(bounds.width, 1)));
     setActiveIndex(Math.round(ratio * (chart.dates.length - 1)));
   };
   const activeDate = activeIndex == null ? null : chart.dates[activeIndex];
   const activePortfolio = activeDate ? chart.portfolioByDate.get(activeDate) : undefined;
   const activeBenchmark = activeDate ? chart.benchmarkByDate.get(activeDate) : undefined;
   const activeX = activeDate ? chart.xForDate(activeDate) : 0;
-  const tooltipAlignment = activeIndex != null && activeIndex <= chart.dates.length * 0.18
-    ? "is-start"
-    : activeIndex != null && activeIndex >= chart.dates.length * 0.82
-      ? "is-end"
-      : "";
+  const tickDecimals = chart.ticks[0] - chart.ticks[4] < 20 ? 1 : 0;
 
   return (
-    <div className="equity-chart">
+    <section className="backtest-primary-chart equity-chart" aria-label="组合净值曲线">
       <header className="equity-chart-header">
         <div>
           <strong>组合净值曲线</strong>
@@ -955,77 +934,79 @@ function EquityCurveChart({
           ) : null}
         </div>
       </header>
-      <div
-        className="equity-chart-plot"
-        tabIndex={0}
-        aria-label="使用左右方向键查看净值数据点"
-        onBlur={() => setActiveIndex(null)}
-        onFocus={() => setActiveIndex((current) => current ?? chart.dates.length - 1)}
-        onKeyDown={(event) => {
-          if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
-          event.preventDefault();
-          const step = event.key === "ArrowLeft" ? -1 : 1;
-          setActiveIndex((current) => Math.max(0, Math.min(chart.dates.length - 1, (current ?? chart.dates.length - 1) + step)));
-        }}
-        onPointerDown={(event) => updateActivePoint(event.clientX, event.currentTarget.getBoundingClientRect())}
-        onPointerMove={(event) => updateActivePoint(event.clientX, event.currentTarget.getBoundingClientRect())}
-        onPointerLeave={() => setActiveIndex(null)}
-      >
-        <svg
-          viewBox={`0 0 ${EQUITY_CHART.width} ${EQUITY_CHART.height}`}
-          preserveAspectRatio="none"
-          role="img"
-          aria-label={chart.benchmarkSeries.length ? "组合与基准净值曲线" : "组合净值曲线"}
+      <div className="equity-chart-body">
+        <div className="equity-chart-scale" aria-hidden="true">
+          {chart.ticks.map((tick) => <span key={tick}>{tick.toFixed(tickDecimals)}</span>)}
+        </div>
+        <div
+          className="equity-chart-plot"
+          tabIndex={0}
+          role="group"
+          aria-label="使用左右方向键查看净值数据点"
+          aria-describedby={activeDate ? tooltipId : undefined}
+          onBlur={() => setActiveIndex(null)}
+          onFocus={() => setActiveIndex((current) => current ?? chart.dates.length - 1)}
+          onKeyDown={(event) => {
+            const last = chart.dates.length - 1;
+            if (event.key === "Escape") setActiveIndex(null);
+            else if (event.key === "Home") setActiveIndex(0);
+            else if (event.key === "End") setActiveIndex(last);
+            else if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
+              const step = event.key === "ArrowLeft" ? -1 : 1;
+              setActiveIndex((current) => Math.max(0, Math.min(last, (current ?? last) + step)));
+            } else return;
+            event.preventDefault();
+          }}
+          onPointerDown={(event) => updateActivePoint(event.clientX, event.currentTarget.getBoundingClientRect())}
+          onPointerMove={(event) => updateActivePoint(event.clientX, event.currentTarget.getBoundingClientRect())}
+          onPointerLeave={(event) => { if (event.pointerType !== "touch") setActiveIndex(null); }}
+          onPointerCancel={() => setActiveIndex(null)}
         >
-          <title>组合净值曲线，起点归一为 100</title>
-          <g className="equity-chart-grid" aria-hidden="true">
-            {chart.ticks.map((tick) => {
-              const y = chart.yForValue(tick);
-              return (
-                <g key={tick.toFixed(4)}>
-                  <line x1={EQUITY_CHART.left} x2={EQUITY_CHART.right} y1={y} y2={y} />
-                  <text x="2" y={y + 4}>{tick.toFixed(chart.ticks[0] - chart.ticks[4] < 20 ? 1 : 0)}</text>
-                </g>
-              );
-            })}
-          </g>
-          <line
-            className="equity-chart-baseline"
-            x1={EQUITY_CHART.left}
-            x2={EQUITY_CHART.right}
-            y1={chart.yForValue(100)}
-            y2={chart.yForValue(100)}
-          />
-          {chart.benchmarkPoints ? (
-            <polyline className="equity-chart-line is-benchmark" points={chart.benchmarkPoints} />
-          ) : null}
-          <polyline className="equity-chart-line is-portfolio" points={chart.portfolioPoints} />
-          {activeDate ? (
-            <g className="equity-chart-cursor" aria-hidden="true">
-              <line x1={activeX} x2={activeX} y1={EQUITY_CHART.top} y2={EQUITY_CHART.bottom} />
-              {activePortfolio != null ? <circle className="is-portfolio" cx={activeX} cy={chart.yForValue(activePortfolio)} r="4" /> : null}
-              {activeBenchmark != null ? <circle className="is-benchmark" cx={activeX} cy={chart.yForValue(activeBenchmark)} r="3.5" /> : null}
-            </g>
-          ) : null}
-        </svg>
-        {activeDate ? (
-          <div
-            className={`equity-chart-tooltip ${tooltipAlignment}`}
-            style={{ left: `${(activeX / EQUITY_CHART.width) * 100}%` }}
+          <svg
+            viewBox="0 0 100 100"
+            preserveAspectRatio="none"
+            role="img"
+            aria-label={chart.benchmarkSeries.length ? "组合与基准净值曲线" : "组合净值曲线"}
           >
-            <strong>{activeDate}</strong>
-            <span><i className="is-portfolio" />组合 {activePortfolio != null ? formatNumber(activePortfolio) : "--"}</span>
-            {chart.benchmarkSeries.length ? (
-              <span><i className="is-benchmark" />基准 {activeBenchmark != null ? formatNumber(activeBenchmark) : "--"}</span>
-            ) : null}
-          </div>
-        ) : null}
+            <title>组合净值曲线，起点归一为 100</title>
+            <g className="equity-chart-grid" aria-hidden="true">
+              {chart.ticks.map((tick) => (
+                <line key={tick} x1="0" x2="100" y1={chart.yForValue(tick)} y2={chart.yForValue(tick)} />
+              ))}
+            </g>
+            <line className="equity-chart-baseline" x1="0" x2="100" y1={chart.yForValue(100)} y2={chart.yForValue(100)} />
+            {chart.benchmarkPoints && <polyline className="equity-chart-line is-benchmark" points={chart.benchmarkPoints} />}
+            <polyline className="equity-chart-line is-portfolio" points={chart.portfolioPoints} />
+          </svg>
+          {activeDate && <>
+            <div className="equity-chart-cursor" style={{ left: `${activeX}%` }} aria-hidden="true">
+              {activePortfolio != null && <i className="is-portfolio" style={{ top: `${chart.yForValue(activePortfolio)}%` }} />}
+              {activeBenchmark != null && <i className="is-benchmark" style={{ top: `${chart.yForValue(activeBenchmark)}%` }} />}
+            </div>
+            <div
+              className="equity-chart-tooltip"
+              role="tooltip"
+              aria-live="polite"
+              aria-atomic="true"
+              id={tooltipId}
+              style={activeX <= 50
+                ? { left: `min(${activeX}% + var(--space-3), var(--tooltip-travel))` }
+                : { right: `min(${100 - activeX}% + var(--space-3), var(--tooltip-travel))` }}
+            >
+              <strong>{activeDate}</strong>
+              <span><i className="is-portfolio" />组合 <b>{activePortfolio != null ? formatNumber(activePortfolio) : "--"}</b></span>
+              {chart.benchmarkSeries.length > 0 && (
+                <span><i className="is-benchmark" />基准 <b>{activeBenchmark != null ? formatNumber(activeBenchmark) : "--"}</b></span>
+              )}
+            </div>
+          </>}
+        </div>
       </div>
       <div className="chart-labels">
         <span>{chart.dates[0]}</span>
         <span>净值指数</span>
         <span>{chart.dates[chart.dates.length - 1]}</span>
       </div>
-    </div>
+    </section>
   );
 }

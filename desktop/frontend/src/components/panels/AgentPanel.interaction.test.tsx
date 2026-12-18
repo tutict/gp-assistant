@@ -22,6 +22,7 @@ const drawerMock = vi.hoisted(() => ({
   props: undefined as AgentRunDrawerProps | undefined,
 }));
 vi.mock("../../lib/tauri", () => tauriMocks);
+vi.mock("react-dom", () => ({ createPortal: (children: unknown) => children }));
 
 vi.mock("./AgentRunDrawer", () => ({
   AgentRunDrawer: (props: AgentRunDrawerProps) => {
@@ -88,10 +89,10 @@ function seedConversations(conversations: StoredConversation[], activeConversati
   storage.set("stock-optimizer-agent-active-conversation", activeConversationId);
 }
 
-async function renderPanel(llmSettings: LlmSettings | null = baseProps.llmSettings) {
+async function renderPanel(llmSettings: LlmSettings | null = baseProps.llmSettings, options?: Parameters<typeof createRenderer>[1]) {
   let renderer: ReactTestRenderer | undefined;
   await act(async () => {
-    renderer = create(<AgentPanel {...baseProps} llmSettings={llmSettings} />);
+    renderer = create(<AgentPanel {...baseProps} llmSettings={llmSettings} />, options);
   });
   renderers.add(renderer!);
   return renderer!;
@@ -361,7 +362,10 @@ describe("AgentPanel run replay interactions", () => {
   });
 
   it("places starter questions in the chat canvas and fills a draft without sending", async () => {
-    const renderer = await renderPanel();
+    const focus = vi.fn();
+    const renderer = await renderPanel(baseProps.llmSettings, {
+      createNodeMock: node => node.type === "textarea" ? { focus } : null,
+    });
     const thread = renderer.root.find((node) => hasClass(node, "agent-thread"));
     const emptyState = renderer.root.find(node => node.type === "div" && hasClass(node, "agent-empty-state"));
     const emptyLayout = renderer.root.find(node => node.type === "div" && hasClass(node, "agent-empty-layout"));
@@ -374,8 +378,76 @@ describe("AgentPanel run replay interactions", () => {
     const example = renderer.root.find(node => node.type === "button" && node.children.includes("帮我筛选今天值得看的趋势股"));
     await act(async () => example.props.onClick());
     expect(renderer.root.findByType("textarea").props.value).toBe("帮我筛选今天值得看的趋势股");
+    expect(focus).toHaveBeenCalledOnce();
     expect(renderer.root.find(node => node.type === "div" && hasClass(node, "agent-composer-card")).parent).toBe(emptyLayout);
     expect(invokeMock).not.toHaveBeenCalled();
+  });
+
+  it("keeps model configuration reachable for a blocked draft with history collapsed", async () => {
+    vi.stubGlobal("document", {
+      visibilityState: "visible", body: { style: { overflow: "" } },
+      addEventListener: vi.fn(), removeEventListener: vi.fn(),
+    });
+    vi.stubGlobal("window", { ...window, requestAnimationFrame: (callback: () => void) => callback() });
+    const renderer = await renderPanel(null);
+    await act(async () => buttonWithClass(renderer, "agent-rail-toggle").props.onClick());
+    const input = renderer.root.findByType("textarea");
+    await act(async () => input.props.onChange({ target: { value: "整理近三年财务指标" } }));
+    const modes = renderer.root.findByProps({ "aria-label": "对话模式" }).findAllByType("button");
+    await act(async () => modes[2].props.onClick());
+    expect(buttonWithClass(renderer, "send-btn").props.disabled).toBe(true);
+    const trigger = buttonWithClass(renderer, "agent-model-trigger");
+    expect(trigger.props["aria-haspopup"]).toBe("dialog");
+    expect(nodeText(trigger)).toContain("配置模型");
+    expect(nodeText(renderer.root)).toContain("研报模式请先配置模型");
+    const currentTarget = { focus: vi.fn() };
+    await act(async () => trigger.props.onClick({ currentTarget }));
+    expect(renderer.root.findByProps({ "aria-label": "模型连接配置" })).toBeDefined();
+    await act(async () => renderer.root.findByProps({ "aria-label": "关闭模型配置" }).props.onClick());
+    expect(currentTarget.focus).toHaveBeenCalledOnce();
+    await act(async () => modes[0].props.onClick());
+    expect(buttonWithClass(renderer, "send-btn").props.disabled).toBe(false);
+    expect(input.props.value).toBe("整理近三年财务指标");
+    expect(invokeMock).not.toHaveBeenCalled();
+  });
+
+  it.each(["portrait", "landscape"])("resizes the %s phone draft and keeps Enter for editing", async orientation => {
+    vi.stubGlobal("window", {
+      ...window,
+      innerHeight: 400,
+      matchMedia: (query: string) => ({
+        matches: orientation === "portrait" ? query.includes("768px") : query.includes("landscape"),
+        addEventListener: vi.fn(), removeEventListener: vi.fn(),
+      }),
+    });
+    const textarea = { scrollHeight: 24, style: {} as Record<string, string> };
+    const renderer = await renderPanel(baseProps.llmSettings, {
+      createNodeMock: node => node.type === "textarea" ? textarea : null,
+    });
+    const input = renderer.root.findByType("textarea");
+    expect(textarea.style.height).toBe("48px");
+    textarea.scrollHeight = 200;
+    await act(async () => input.props.onChange({ target: { value: "多行问题\n".repeat(8) } }));
+    expect(textarea.style).toMatchObject({ height: "120px", overflowY: "auto" });
+    const preventDefault = vi.fn();
+    await act(async () => input.props.onKeyDown({ key: "Enter", preventDefault }));
+    expect(preventDefault).not.toHaveBeenCalled();
+    expect(invokeMock).not.toHaveBeenCalled();
+    textarea.scrollHeight = 24;
+    await act(async () => input.props.onChange({ target: { value: "简短问题" } }));
+    expect(textarea.style).toMatchObject({ height: "48px", overflowY: "hidden" });
+  });
+
+  it("formats restored answers while leaving questions and unhydrated evidence references literal", async () => {
+    seedConversations([conversation("restored", "估值", [
+      { role: "user", content: "**原始问题**", timestamp: 1 },
+      { role: "assistant", content: "## 估值\n\n**数据不足** [E1]", timestamp: 2 },
+    ])]);
+    const renderer = await renderPanel();
+    expect(nodeText(renderer.root)).toContain("**原始问题**");
+    expect(renderer.root.findAllByType("strong").some(node => nodeText(node) === "数据不足")).toBe(true);
+    expect(renderer.root.findAllByType("a")).toHaveLength(0);
+    expect(nodeText(renderer.root)).toContain("[E1]");
   });
 
   it.each(["quick", "expert", "research"] as const)(
@@ -427,6 +499,27 @@ describe("AgentPanel run replay interactions", () => {
     expect(nodeText(renderer.root)).not.toContain("需要模型");
     },
   );
+
+  it("announces the current task and clears it when the reply arrives", async () => {
+    seedConversations([conversation("progress", "观察")]);
+    const renderer = await renderPanel();
+    const request = deferred<unknown>();
+    const { sendPromise } = await beginDeferredSend(renderer, request.promise);
+    const status = () => renderer.root.find(node => hasClass(node, "agent-stream-status"));
+    expect(status().props.role).toBe("status");
+    expect(nodeText(status())).toContain("准备中");
+    await act(async () => streamHandler?.({ payload: { run_id: "run-generated", type: "status", stage: "data", label: "核对数据", percent: 36 } }));
+    expect(nodeText(status())).toContain("核对数据");
+    expect(nodeText(status())).toContain("36%");
+    await act(async () => streamHandler?.({ payload: { run_id: "run-generated", type: "tool_start", action: "query" } }));
+    await act(async () => streamHandler?.({ payload: { run_id: "run-generated", type: "status", stage: "data", label: "整理数据", percent: 60 } }));
+    expect(nodeText(status())).toContain("整理数据");
+    expect(nodeText(status())).toContain("60%");
+    expect(buttonWithClass(renderer, "send-btn").props["aria-label"]).toBe("停止");
+    await act(async () => { request.resolve({ reply: "核对完毕" }); await sendPromise; });
+    expect(renderer.root.findAll(node => hasClass(node, "agent-stream-status"))).toHaveLength(0);
+    expect(nodeText(renderer.root)).toContain("核对完毕");
+  });
 
   it("sends native cancellation when the user stops an active run", async () => {
     seedConversations([conversation("conversation-running", "Running")]);

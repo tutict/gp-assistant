@@ -1,0 +1,111 @@
+{
+  "browser": "156.0.8078.4",
+  "legacyScreenshot": "",
+  "resultScroll": {
+    "x": 0,
+    "y": 24,
+    "expectedY": 24.09375
+  },
+  "frozenChrome": [
+    {
+      "selector": ".app-header",
+      "found": true,
+      "frozen": true,
+      "computedPosition": "sticky",
+      "original": {
+        "position": "",
+        "positionPriority": "",
+        "top": "",
+        "topPriority": ""
+      }
+    },
+    {
+      "selector": ".sidebar",
+      "found": true,
+      "frozen": true,
+      "computedPosition": "sticky",
+      "original": {
+        "position": "",
+        "positionPriority": "",
+        "top": "",
+        "topPriority": ""
+      }
+    }
+  ],
+  "beforeCapture": {
+    "scroll": {
+      "x": 0,
+      "y": 24
+    },
+    "viewport": {
+      "width": 1440,
+      "height": 900,
+      "dpr": 1
+    },
+    "document": {
+      "width": 1440,
+      "height": 1321
+    },
+    "heading": {
+      "x": 216,
+      "y": 80.09375,
+      "width": 68,
+      "height": 23.796875,
+      "top": 80.09375,
+      "right": 284,
+      "bottom": 103.890625,
+      "left": 216
+    },
+    "header": {
+      "x": 0,
+      "y": 0,
+      "width": 1440,
+      "height": 56,
+      "top": 0,
+      "right": 1440,
+      "bottom": 56,
+      "left": 0
+    },
+    "focusedElement": "BUTTON",
+    "locale": "zh-CN",
+    "reducedMotion": true
+  },
+  "afterCapture": {
+    "scroll": {
+      "x": 0,
+      "y": 24
+    },
+    "viewport": {
+      "width": 1440,
+      "height": 900,
+      "dpr": 1
+    },
+    "document": {
+      "width": 1440,
+      "height": 1321
+    },
+    "heading": {
+      "x": 216,
+      "y": 80.09375,
+      "width": 68,
+      "height": 23.796875,
+      "top": 80.09375,
+      "right": 284,
+      "bottom": 103.890625,
+      "left": 216
+    },
+    "header": {
+      "x": 0,
+      "y": 0,
+      "width": 1440,
+      "height": 56,
+      "top": 0,
+      "right": 1440,
+      "bottom": 56,
+      "left": 0
+    },
+    "focusedElement": "BUTTON",
+    "locale": "zh-CN",
+    "reducedMotion": true
+  }
+}

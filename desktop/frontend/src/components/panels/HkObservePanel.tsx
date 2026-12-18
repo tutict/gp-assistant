@@ -398,7 +398,10 @@ export function HkObservePanel({
         financialIssues={hkFinancialIssues(result)}
         stockInformation={<HkStockInformation result={result} />}
         financialDisclosure={<HkQuarterlyUpdatePanel update={result.quarterly_update} checkedAt={result.quarterly_update_checked_at} error={result.quarterly_update_error} inline />}
-        extraActions={<button type="button" className="stock-row-action" onClick={() => void load(activeCode, "refresh")}>刷新行情</button>}
+        extraActions={<>
+          {result.stale && <span className="state-pill warning" role="status">缓存或数据不完整</span>}
+          <button type="button" className="stock-row-action" onClick={() => void load(activeCode, "refresh")} disabled={refreshing}>刷新行情</button>
+        </>}
         financialAction={<button type="button" className="action-btn" onClick={() => void refreshFinancial()} disabled={financialLoading}>{financialLoading ? "刷新中…" : "刷新财务"}</button>}
       />
     </>;
@@ -409,15 +412,17 @@ export function HkObservePanel({
       <div className="panel-controls observe-panel-controls">
         <div className="form-row inline stock-code-row observe-code-row">
           <label htmlFor="hkObserveCode">股票代码</label>
-          <StockCodeInput
-            id="hkObserveCode"
-            value={inputCode}
-            onChange={editCode}
-            onCommit={(requestedCode) => void loadWithHistoryWarmup(requestedCode)}
-            placeholder="输入港股代码或中文名称"
-            market="hk"
-            resolveBareCode
-          />
+          <div className="observe-code-field">
+            <StockCodeInput
+              id="hkObserveCode"
+              value={inputCode}
+              onChange={editCode}
+              onCommit={(requestedCode) => void loadWithHistoryWarmup(requestedCode)}
+              placeholder="输入港股代码或中文名称"
+              market="hk"
+              resolveBareCode
+            />
+          </div>
         </div>
         <LocalFirstRunControl
           action="观察"

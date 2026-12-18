@@ -971,7 +971,7 @@
   --settings-sheet-enter-transform: translateX(100%);
   display: flex;
   flex-direction: column;
-  width: min(420px, 92vw);
+  width: min(460px, 92vw);
   height: 100%;
   overflow: hidden;
   border-left: 1px solid var(--line);
@@ -995,7 +995,7 @@
 .settings-sheet-header h2 {
   margin: 0;
   color: var(--text);
-  font-size: var(--fs-title);
+  font-size: var(--fs-headline);
 }
 
 .settings-sheet-header p {
@@ -1011,7 +1011,7 @@
   min-height: 0;
   align-content: start;
   gap: var(--space-6);
-  padding: var(--space-5) var(--space-5) var(--space-6);
+  padding: var(--space-5) var(--space-6) var(--space-6);
   overflow-y: auto;
   overscroll-behavior-y: contain;
 }
@@ -1021,10 +1021,10 @@
 }
 
 .settings-group-heading {
-  margin: 0 0 var(--space-2);
-  color: var(--text-tertiary);
-  font-size: var(--fs-caption);
-  font-weight: 600;
+  margin: 0 0 var(--space-1);
+  color: var(--text);
+  font-size: var(--fs-title);
+  font-weight: 650;
   line-height: 1.5;
 }
 

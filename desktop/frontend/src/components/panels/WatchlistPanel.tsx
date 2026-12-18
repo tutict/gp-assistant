@@ -1,4 +1,4 @@
-import { ChartNoAxesCombined, ChevronRight, Newspaper, Trash2, X } from "lucide-react";
+import { ChartNoAxesCombined, ChevronRight, Eye, Newspaper, Trash2, X } from "lucide-react";
 import { useCallback, useId, useState, useSyncExternalStore } from "react";
 import { getWatchlistPersistenceSnapshot, retryWatchlistPersistence, subscribeWatchlistPersistence } from "../../lib/watchlistStore";
 import type { WatchlistItem } from "../../types";
@@ -6,6 +6,7 @@ import { IconButton } from "../ui/IconButton";
 import { PanelFeedback } from "../ui/PanelFeedback";
 
 interface WatchlistPanelProps {
+  compact?: boolean;
   items: WatchlistItem[];
   onChange: (items: WatchlistItem[]) => void;
   onObserve?: (code: string) => void;
@@ -18,7 +19,7 @@ function defaultWatchlistExpanded(): boolean {
   return !window.matchMedia("(max-width: 768px)").matches;
 }
 
-export function WatchlistPanel({ items, onChange, onObserve, onNews, onBacktest }: WatchlistPanelProps) {
+export function WatchlistPanel({ items, onChange, onObserve, onNews, onBacktest, compact = false }: WatchlistPanelProps) {
   const [expanded, setExpanded] = useState(defaultWatchlistExpanded);
   const bodyId = useId();
   const persistence = useSyncExternalStore(subscribeWatchlistPersistence, getWatchlistPersistenceSnapshot, getWatchlistPersistenceSnapshot);
@@ -47,8 +48,21 @@ export function WatchlistPanel({ items, onChange, onObserve, onNews, onBacktest 
     }
   }, [onChange]);
 
+  const saveStatus = (
+    <div className={compact ? "watchlist-persistence" : "watchlist-header watchlist-count"} role="status" aria-live="polite" aria-atomic="true">
+      <span>
+        {persistence.status === "saving" ? "保存中…" : persistence.status === "error" ? "未保存，待保存操作已保留。" : persistence.storage === "local" ? "已保存到浏览器（非桌面数据库）" : "已保存"}
+      </span>
+      {persistence.status === "error" && (
+        <button type="button" className="watchlist-backtest" aria-label="重试保存自选股" title={persistence.error || undefined} onClick={() => { void retryWatchlistPersistence(); }}>
+          重试保存
+        </button>
+      )}
+    </div>
+  );
+
   return (
-    <section className="watchlist-panel" aria-label="自选股">
+    <section className={compact ? "watchlist-panel watchlist-compact" : "watchlist-panel"} aria-label="自选股">
       <header className="watchlist-header">
         <div className="watchlist-heading">
           <h3>自选股</h3>
@@ -64,6 +78,7 @@ export function WatchlistPanel({ items, onChange, onObserve, onNews, onBacktest 
             />
           )}
         </div>
+        {compact && saveStatus}
         {items.length > 0 && (
           <div className="watchlist-header-actions">
             {onBacktest && (
@@ -88,16 +103,7 @@ export function WatchlistPanel({ items, onChange, onObserve, onNews, onBacktest 
         )}
       </header>
 
-      <div className="watchlist-header watchlist-count" role="status" aria-live="polite" aria-atomic="true">
-        <span>
-          {persistence.status === "saving" ? "保存中…" : persistence.status === "error" ? "未保存，待保存操作已保留。" : persistence.storage === "local" ? "已保存到浏览器（非桌面数据库）" : "已保存"}
-        </span>
-        {persistence.status === "error" && (
-          <button type="button" className="watchlist-backtest" aria-label="重试保存自选股" title={persistence.error || undefined} onClick={() => { void retryWatchlistPersistence(); }}>
-            重试保存
-          </button>
-        )}
-      </div>
+      {!compact && saveStatus}
       {removed.length > 0 && (
         <ul className="watchlist-items" aria-label="最近移除的自选股">
           {removed.map((entry) => (
@@ -132,6 +138,8 @@ export function WatchlistPanel({ items, onChange, onObserve, onNews, onBacktest 
                 >
                   <span className="watchlist-code">{item.code}</span>
                   <span className={`watchlist-name ${item.name ? "" : "missing"}`.trim()}>{item.name || "名称待同步"}</span>
+                  {compact && <span className="watchlist-industry">{item.industry}</span>}
+                  {compact && onObserve && <span className="watchlist-observe-label"><Eye size={15} aria-hidden="true" />观察</span>}
                 </button>
                 {onNews && (
                   <IconButton

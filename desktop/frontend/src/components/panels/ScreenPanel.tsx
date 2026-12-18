@@ -1,5 +1,7 @@
 import { formatLocalDataError, localDataPreview, localDataSummary, localDataUnavailable } from "../../lib/localData";
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
+import { ChevronUp, RotateCcw, SlidersHorizontal } from "lucide-react";
+import { DEFAULT_FILTER_CRITERIA } from "../../lib/screenCriteria";
 import type {
   AdaptiveScreenRequest,
   DataStatus,
@@ -33,6 +35,7 @@ import { PanelFeedback } from "../ui/PanelFeedback";
 import { jsonByteLength, logPerfRecord, perfDiagnosticsAreEnabled, perfOutcomeForError } from "../../lib/perfDiagnostics";
 
 interface ScreenPanelProps {
+  active?: boolean;
   criteria: FilterCriteria;
   onCriteriaChange: (criteria: FilterCriteria) => void;
   watchlist: WatchlistItem[];
@@ -64,20 +67,11 @@ const MODE_NOTES: Partial<Record<ScreenMode, string>> = {
   trendScreen: "日线趋势筛选",
 };
 
-const FULL_UNIVERSE_CRITERIA: FilterCriteria = {
-  includeSt: false,
-  requireInstitutionBuyRatio: false,
-  minRoe: "",
-  maxPe: "",
-  maxPb: "",
-  minMcap: "",
-  industry: "",
-  marketScope: "",
-  resultLimit: 10,
-  sortBy: "score",
-  sortDir: "desc",
-  scoreProfile: "balanced",
-};
+const FULL_UNIVERSE_CRITERIA = DEFAULT_FILTER_CRITERIA;
+
+function criteriaDiffer(left: FilterCriteria, right: FilterCriteria) {
+  return (Object.keys(DEFAULT_FILTER_CRITERIA) as (keyof FilterCriteria)[]).some(key => left[key] !== right[key]);
+}
 
 const SCREEN_RUN_REFRESH_OPTIONS = {
   mode: "full",
@@ -171,6 +165,7 @@ function emptyRunState(criteriaSnapshot: FilterCriteria): ScreenRunState {
 }
 
 export function ScreenPanel({
+  active = true,
   criteria,
   onCriteriaChange,
   watchlist,
@@ -185,6 +180,7 @@ export function ScreenPanel({
 }: ScreenPanelProps) {
   const mobileLayout = useMediaQuery("(max-width: 768px)");
   const [criteriaOpen, setCriteriaOpen] = useState(false);
+  const [customCollapsed, setCustomCollapsed] = useState(false);
   const [draftCriteria, setDraftCriteria] = useState(criteria);
   const [draftDates, setDraftDates] = useState({ start: "", end: "" });
   const [mode, setMode] = useState<ScreenMode>("screen");
@@ -210,9 +206,14 @@ export function ScreenPanel({
   const pendingStableRenderRef = useRef<{ startedAt: number; mode: ScreenMode } | null>(null);
   const [hkRefreshing, setHkRefreshing] = useState(false);
 
+  // The workspace keeps inactive panels mounted, but an offscreen sheet must not lock the page.
   useEffect(() => {
-    if (mobileLayout) selectedTabRef.current?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
-  }, [mobileLayout, mode]);
+    if (!active || !mobileLayout) setCriteriaOpen(false);
+  }, [active, mobileLayout]);
+
+  useEffect(() => {
+    if (active && mobileLayout) selectedTabRef.current?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
+  }, [active, mobileLayout, mode]);
 
   const updateRun = useCallback((
     target: ScreenMode,
@@ -483,7 +484,7 @@ export function ScreenPanel({
   const currentConditions = mode === "customScreen" ? `当前条件：${appliedCriteriaSummary}`
     : mode === "trendScreen" ? `趋势区间：${trendStart} 至 ${trendEnd}` : "当前条件：全市场 · 按综合评分排序";
   const resultConditionsChanged = result != null && (mode === "customScreen"
-    ? (Object.keys(current.criteriaSnapshot) as (keyof FilterCriteria)[]).some(key => criteria[key] !== current.criteriaSnapshot[key])
+    ? criteriaDiffer(criteria, current.criteriaSnapshot)
     : mode === "trendScreen" && Boolean(current.trendDatesSnapshot
       && (trendStart !== current.trendDatesSnapshot.start || trendEnd !== current.trendDatesSnapshot.end)));
   const resultConditions = mode === "customScreen" ? summarizeCriteria(current.criteriaSnapshot)
@@ -505,9 +506,6 @@ export function ScreenPanel({
           <CriteriaFields criteria={criteria} onChange={onCriteriaChange} idPrefix="customScreen" />
         </div>
       )}
-
-
-
       {mode === "trendScreen" && (
         <>
           <div className="form-row inline">
@@ -535,19 +533,38 @@ export function ScreenPanel({
     >{hkRefreshing ? "刷新中…" : "刷新港股行情"}</button>
   ) : null;
 
+  const selectMode = (next: ScreenMode) => {
+    setMode(next);
+    setCriteriaOpen(false);
+  };
+
+  const handleModeKey = (event: KeyboardEvent<HTMLButtonElement>, index: number) => {
+    if (event.altKey || event.ctrlKey || event.metaKey) return;
+    let next: number;
+    switch (event.key) {
+      case "ArrowLeft": next = (index + TABS.length - 1) % TABS.length; break;
+      case "ArrowRight": next = (index + 1) % TABS.length; break;
+      case "Home": next = 0; break;
+      case "End": next = TABS.length - 1; break;
+      default: return;
+    }
+    event.preventDefault();
+    selectMode(TABS[next].key);
+    event.currentTarget?.parentElement?.querySelectorAll<HTMLButtonElement>('[role="tab"]')[next]?.focus();
+  };
+
   const modeTabs = (
     <div className="panel-tabs screen-panel-tabs" role="tablist" aria-label="选股模式">
-      {TABS.map((tab) => (
+      {TABS.map((tab, index) => (
         <button
           key={tab.key}
           ref={mode === tab.key ? selectedTabRef : undefined}
           className={`panel-tab ${mode === tab.key ? "active" : ""}`}
           role="tab"
           aria-selected={mode === tab.key}
-          onClick={() => {
-            setMode(tab.key);
-            setCriteriaOpen(false);
-          }}
+          tabIndex={mode === tab.key ? 0 : -1}
+          onClick={() => selectMode(tab.key)}
+          onKeyDown={(event) => handleModeKey(event, index)}
           type="button"
         >
           {tab.label}
@@ -555,41 +572,38 @@ export function ScreenPanel({
       ))}
     </div>
   );
-  const modeNote = <p className="screen-mode-note">{MODE_NOTES[mode] && <>{MODE_NOTES[mode]} · </>}<span className="workspace-boundary">仅供研究，不构成投资建议。</span></p>;
+  const modeNote = <p className="screen-mode-note"><span className="workspace-boundary">仅供研究，不构成投资建议。</span></p>;
   const adjustmentButton = mobileLayout && hasControlFields ? (
-    <button type="button" className="action-btn screen-adjust-criteria" onClick={() => {
+    <button type="button" className="action-btn screen-adjust-criteria" aria-haspopup="dialog" onClick={() => {
       setDraftCriteria({ ...criteria });
       setDraftDates({ start: trendStart, end: trendEnd });
       setCriteriaOpen(true);
-    }}>{mobileResults ? "调整条件" : "筛选条件"}</button>
+    }}><SlidersHorizontal size={16} aria-hidden="true" />{mobileResults ? "调整条件" : "筛选条件"}</button>
+  ) : null;
+  const resetButton = mode === "customScreen" ? (
+    <button
+      type="button"
+      className="action-btn screen-reset-criteria"
+      disabled={!criteriaDiffer(mobileLayout ? draftCriteria : criteria, DEFAULT_FILTER_CRITERIA)}
+      onClick={() => (mobileLayout ? setDraftCriteria : onCriteriaChange)({ ...DEFAULT_FILTER_CRITERIA })}
+    >
+      <RotateCcw size={15} aria-hidden="true" />重置条件
+    </button>
   ) : null;
 
   return (
     <div className={`panel-container screen-panel-container ${result != null ? "has-result" : ""}`}>
+      {modeTabs}
       {mobileLayout ? (
-        <>
-          {modeTabs}
-          {!mobileResults && modeNote}
-          <div className={`panel-controls screen-panel-run-card${mobileResults ? " screen-panel-result-toolbar" : ""}`}>
-            {mobileResults && adjustmentButton}
-            {hkRefreshButton}
-            {runButton}
-          </div>
-        </>
-      ) : (
-        <>
-          <div className="screen-panel-desktop-toolbar">
-            {modeTabs}
-            {hkRefreshButton}
-            {runButton}
-          </div>
-          {result == null && modeNote}
-          {hasControlFields && (
-            <div className={controlsClassName}>
-              {controlFields}
-            </div>
-          )}
-        </>
+        <div className={`panel-controls screen-panel-run-card${mobileResults ? " screen-panel-result-toolbar" : ""}`}>
+          {adjustmentButton}
+          {hkRefreshButton}
+          {runButton}
+        </div>
+      ) : hasControlFields && (mode !== "customScreen" || !customCollapsed) && (
+        <div id="screen-controls" className={controlsClassName}>
+          {controlFields}
+        </div>
       )}
 
       <div className="screen-criteria-summary">
@@ -599,10 +613,28 @@ export function ScreenPanel({
             <p>{currentConditions}</p>
           </details>
         ) : <span>{currentConditions}</span>}
-        {!mobileLayout && result != null && <span>仅供研究，不构成投资建议。</span>}
-        {!mobileResults && adjustmentButton}
+        {!mobileLayout && (
+          <div className="screen-panel-desktop-toolbar">
+            {mode === "customScreen" && (
+              <button
+                type="button"
+                className="action-btn screen-adjust-criteria"
+                aria-expanded={!customCollapsed}
+                aria-controls={customCollapsed ? undefined : "screen-controls"}
+                onClick={() => setCustomCollapsed(value => !value)}
+              >
+                {customCollapsed ? <SlidersHorizontal size={16} aria-hidden="true" /> : <ChevronUp size={16} aria-hidden="true" />}
+                {customCollapsed ? "调整条件" : "收起条件"}
+              </button>
+            )}
+            {resetButton}
+            {hkRefreshButton}
+            {runButton}
+          </div>
+        )}
+        {mobileLayout && !mobileResults && modeNote}
       </div>
-      <Sheet open={mobileLayout && criteriaOpen} onClose={()=>setCriteriaOpen(false)} label="筛选条件" className="screen-criteria-sheet" backdropClassName="screen-criteria-sheet-backdrop">
+      <Sheet open={active && mobileLayout && criteriaOpen} onClose={()=>setCriteriaOpen(false)} label="筛选条件" className="screen-criteria-sheet" backdropClassName="screen-criteria-sheet-backdrop">
         <header><h3>筛选条件</h3><button type="button" className="action-btn" onClick={()=>setCriteriaOpen(false)}>取消</button></header>
         <div className="screen-criteria-sheet-body">
         {mode === "customScreen" ? <div className="custom-screen-criteria"><CriteriaFields criteria={draftCriteria} onChange={setDraftCriteria} idPrefix="mobileScreenDraft" /></div> : <>
@@ -610,7 +642,10 @@ export function ScreenPanel({
           <label>结束日期<input type="date" value={draftDates.end} onChange={e=>setDraftDates({...draftDates,end:e.target.value})} /></label>
         </>}
         </div>
-        <footer><button type="button" className="run-btn" onClick={applyDraftAndRun} disabled={loading}>应用并筛选</button></footer>
+        <footer>
+          {resetButton}
+          <button type="button" className="run-btn" onClick={applyDraftAndRun} disabled={loading}>应用并筛选</button>
+        </footer>
       </Sheet>
 
       <div className="panel-result screen-panel-result" aria-busy={loading}>
@@ -643,9 +678,9 @@ export function ScreenPanel({
             criteriaSnapshot={current.criteriaSnapshot}
           />
         )}
-        {!result && !loading && !error && <PanelFeedback kind="empty" description={emptyDescription} />}
+        {!result && !loading && !error && <PanelFeedback kind="empty" title={MODE_NOTES[mode]} description={emptyDescription} />}
       </div>
-      {mobileResults && modeNote}
+      {(!mobileLayout || mobileResults) && modeNote}
     </div>
   );
 }
@@ -692,25 +727,27 @@ export const ScreenResultView = memo(function ScreenResultView({
 
   return (
     <div className="result-list screen-result-list">
-      <dl className="screen-result-summary" aria-label="筛选结果统计">
-        <div><dt>返回数</dt><dd>{resultRecord.returned ?? rows.length}</dd></div>
-        <div><dt>总数</dt><dd>{resultRecord.total ?? rows.length}</dd></div>
-        <div><dt>最高分</dt><dd>{highestScore?.toFixed(2) ?? "—"}</dd></div>
-      </dl>
-      <details className="screen-data-summary">
-        <summary>
-          <span>{dataSummary || "结果说明"}</span>
-          {dataSummary && <small>查看明细</small>}
-        </summary>
-        {dataDetails && <p>{dataDetails}</p>}
-        <p>评分表示条件匹配度，入选依据见个股详情。</p>
-        {(resultRecord.parameter_set_id || resultRecord.scoring_revision) && (
-          <dl>
-            {resultRecord.parameter_set_id && <div><dt>参数版本</dt><dd>{resultRecord.parameter_set_id}</dd></div>}
-            <div><dt>评分修订</dt><dd>{resultRecord.scoring_revision || "未记录"}</dd></div>
-          </dl>
-        )}
-      </details>
+      <div className="screen-result-overview">
+        <dl className="screen-result-summary" aria-label="筛选结果统计">
+          <div><dt>返回数</dt><dd>{resultRecord.returned ?? rows.length}</dd></div>
+          <div><dt>总数</dt><dd>{resultRecord.total ?? rows.length}</dd></div>
+          <div><dt>最高分</dt><dd>{highestScore?.toFixed(2) ?? "—"}</dd></div>
+        </dl>
+        <details className="screen-data-summary">
+          <summary>
+            <span>{dataSummary || "结果说明"}</span>
+            {dataSummary && <small>查看明细</small>}
+          </summary>
+          {dataDetails && <p>{dataDetails}</p>}
+          <p>评分表示条件匹配度，入选依据见个股详情。</p>
+          {(resultRecord.parameter_set_id || resultRecord.scoring_revision) && (
+            <dl>
+              {resultRecord.parameter_set_id && <div><dt>参数版本</dt><dd>{resultRecord.parameter_set_id}</dd></div>}
+              <div><dt>评分修订</dt><dd>{resultRecord.scoring_revision || "未记录"}</dd></div>
+            </dl>
+          )}
+        </details>
+      </div>
 
       {resultRecord.market_regime && (
         <section className="adaptive-regime-summary" aria-label="市场状态">

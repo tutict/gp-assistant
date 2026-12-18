@@ -373,13 +373,14 @@ function installAnalysis(frozen: SentimentSnapshot, analysisOverrides: Partial<S
   });
 }
 
-it("shows the overview and timeline before folded frozen citations while preserving analysis order", async () => {
+it("shows trends before the conclusion and keeps frozen citations in analysis order", async () => {
   installAnalysis({ ...snapshot, evidence: ["E1", "E2", "E3", "E4"].map(id => evidenceFixture(id)) }, { evidence_ids: ["missing", "E3", "E1", "E3", "E4", "E2"] });
   await act(async () => { renderer = create(<SentimentPanel initialView="sentiment" initialCode={snapshot.stock_code} />); });
   const main = renderer!.root.findByProps({ className: "sentiment-main" });
   const key = main.findByProps({ "aria-label": "关键证据" });
   expect(key.findAllByProps({ className: "sentiment-evidence-row" }).map(row => row.props["data-evidence-id"])).toEqual(["E3", "E1", "E4"]);
   const sections = main.children.filter(child => typeof child !== "string");
+  expect(sections.findIndex(node => node.props.className === "sentiment-timeline")).toBeLessThan(sections.findIndex(node => node.props["aria-label"] === "情绪结论"));
   expect(sections.findIndex(node => node.props["aria-label"] === "情绪结论")).toBeLessThan(sections.findIndex(node => node.props["aria-label"] === "关键证据"));
   expect(sections.findIndex(node => node.props.className === "sentiment-timeline")).toBeLessThan(sections.findIndex(node => node.props["aria-label"] === "关键证据"));
   for (const label of ["关键证据", "三个分析维度", "详细来源", "分析历史", "策略与参数"]) {
@@ -407,6 +408,62 @@ it("keeps metric controls with compact null data and renders finite zero and sep
   expect(timeline.findAllByProps({ className: "sentiment-line-plot" })).toHaveLength(0);
   await act(async () => metrics.findByType("select").props.onChange({ target: { value: "volume" } }));
   expect(timeline.findAllByProps({ className: "sentiment-line-dot" })).toHaveLength(3);
+});
+
+it("gives the trend one tab stop and moves the readout and evidence day together across missing values", async () => {
+  const timeline = [0, null, 0.35].map((value, index) => ({
+    date: `2026-09-${15 + index}`, sentiment_balance: value, positive: 0, negative: 0, discussion_count: 0,
+    close: 10, volume: 1000, industry_return: null, industry_breadth: null,
+  }));
+  installAnalysis({ ...snapshot, timeline });
+  await act(async () => { renderer = create(<SentimentPanel initialView="sentiment" initialCode={snapshot.stock_code} />); });
+  const chart = renderer!.root.findByProps({ className: "sentiment-timeline" });
+  const readout = () => textOf(chart.findByProps({ className: "sentiment-trend-readout" }));
+  const hits = chart.findAllByProps({ className: "sentiment-line-hit" });
+  expect(hits.map(hit => hit.props.tabIndex)).toEqual([-1, -1, 0]);
+  expect(readout()).toBe("情绪净值0.352026-09-17");
+  const children = hits.map(() => ({ focus: vi.fn() }));
+  const keyDown = (index: number, key: string) => act(async () => hits[index].props.onKeyDown({
+    key, preventDefault: vi.fn(), currentTarget: { parentElement: { children } },
+  }));
+  await keyDown(2, "ArrowLeft");
+  expect(children[1].focus).toHaveBeenCalledOnce();
+  expect(hits.map(hit => hit.props.tabIndex)).toEqual([-1, 0, -1]);
+  expect(readout()).toBe("情绪净值缺失2026-09-16");
+  expect(textOf(chart)).toContain("2026-09-16 的事件与讨论");
+  await keyDown(1, "Home");
+  expect(readout()).toBe("情绪净值02026-09-15");
+  await click("量价");
+  expect(readout()).toBe("收盘价102026-09-15");
+});
+
+it("uses the mobile reader in short landscape and restores the position on leaving sentiment evidence", async () => {
+  vi.stubGlobal("window", { matchMedia: (query: string) => ({
+    matches: query.includes("orientation: landscape"), addEventListener: vi.fn(), removeEventListener: vi.fn(),
+  }) });
+  installAnalysis({ ...snapshot, evidence: [evidenceFixture("E1")] }, { evidence_ids: ["E1"] });
+  const main = { scrollTop: 352 };
+  const origin = { focus: vi.fn() };
+  const close = { focus: vi.fn(() => Object.assign(document, { activeElement: close })) };
+  Object.assign(document, { activeElement: origin });
+  await act(async () => {
+    renderer = create(<SentimentPanel initialView="sentiment" initialCode={snapshot.stock_code} />, {
+      createNodeMock(node) {
+        const props = node.props as { className?: string; "aria-label"?: string };
+        if (props.className === "sentiment-main") return main;
+        if (props["aria-label"] === "关闭证据") return close;
+        if (props["aria-label"] === "情绪证据详情") return { querySelectorAll: () => [close] };
+        return null;
+      },
+    });
+  });
+  expect(renderer!.root.findAllByProps({ className: "sentiment-watchlist" })).toHaveLength(0);
+  await act(async () => renderer!.root.findAllByProps({ "data-evidence-id": "E1" })[0].props.onClick());
+  expect(close.focus).toHaveBeenCalledOnce();
+  main.scrollTop = 0;
+  await act(async () => renderer!.root.findByProps({ "aria-label": "关闭证据" }).props.onClick());
+  expect(main.scrollTop).toBe(352);
+  expect(origin.focus).toHaveBeenCalledOnce();
 });
 
 it("makes the no-model analysis action open the shared settings dialog", async () => {

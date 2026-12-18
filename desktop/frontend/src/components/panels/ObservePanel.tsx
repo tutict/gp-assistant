@@ -361,6 +361,10 @@ export function ObserveResultView({ result, mobileRuntime = false, expandProfess
   const financial = result.financial_indicators;
   const capital = result.capital_evidence;
   const market = result.market || "cn";
+  const quoteTime = stock.quote_time || result.data_metadata?.quote_as_of;
+  const historyTime = quoteTime || (market === "hk" && stock.price != null)
+    ? undefined
+    : signal?.date || series.at(-1)?.date;
   const hkHistoryError = market === "hk"
     ? (result.notes || []).find((note) => note.startsWith("日 K："))?.replace(/^日 K：\s*/, "")
     : undefined;
@@ -381,61 +385,65 @@ export function ObserveResultView({ result, mobileRuntime = false, expandProfess
     <div className="observe-result">
       <ObservationPanelFrame
         market={market}
-        title={<>{stock.name || stock.code}{market === "cn" && stock.is_st === true && <StockStatusBadge />}</>}
+        title={<>
+          {stock.name || stock.code}
+          {market === "cn" && stock.is_st === true && <StockStatusBadge />}
+          {stock.name && <span className="observe-symbol">{stock.code}</span>}
+        </>}
         security={identity}
         provenance={provenance}
         capability={frameCapability}
         issues={result.notes || []}
         showDiagnostics={false}
         headingMeta={<p className="observe-overview-data-summary" role="status">
-          <span>{`${stock.code} ${stock.industry || ""}`.trim()}</span>
+          <span>{[market === "hk" ? "港股" : "A 股", stock.industry !== "港股" && stock.industry].filter(Boolean).join(" · ")}</span>
           {market === "hk" && stock.quote_currency ? <span>报价币种 {stock.quote_currency}</span> : null}
-          <time>{formatObserveTime(market === "hk" && stock.price != null ? stock.quote_time : stock.quote_time || signal?.date || series.at(-1)?.date)}</time>
+          <span>{historyTime ? "日 K 截至" : "行情时间"} <time>{formatObserveTime(historyTime || quoteTime)}</time></span>
+          {market === "cn" && result.data_metadata?.data_policy === "cache_only" && <span>本地缓存</span>}
         </p>}
         actions={<div className="observe-overview-actions">
-          {signal?.status && <span className={`state-pill ${signalStatusTone(signal.status)}`}>{signalStatusLabel(signal.status)}</span>}
           {onToggleWatchlist && <button type="button" className={`stock-row-action watchlist-action ${inWatchlist ? "saved" : ""}`} onClick={onToggleWatchlist}>{inWatchlist ? "已收藏" : "收藏"}</button>}
           {linkedCode && onOpenNews && <button type="button" className="stock-row-action" onClick={() => onOpenNews(linkedCode)}>消息</button>}
           {linkedCode && onAskAgent && <button type="button" className="stock-row-action" onClick={() => onAskAgent(observeAgentPrompt(stock.name || "", linkedCode))}>交给 Agent</button>}
           {extraActions}
         </div>}
       >
-      <ObserveTextMetrics
-        stock={stock}
-        mobileRuntime={mobileRuntime}
-        signal={signal}
-        series={series}
-        capital={capital}
-        market={market}
-        marketActiveBrokerages={result.market_active_brokerages}
-        institutionalHoldings={result.institutional_holdings}
-        financialItems={financial?.items || []}
-        expandProfessionalDetails={expandProfessionalDetails}
-      >
-        {stockInformation}
-        <section className="signal-card observe-chart-card">
-          <header><div><h3>行情图表</h3><p>K 线、均线与技术指标</p></div></header>
-          {market === "hk" && series.length < 25 ? (
-            <p className="data-provenance hk-history-status" role="status" aria-live="polite">
-              港股日 K 当前有 {series.length} 条有效记录{series.length < 2 ? "，暂时无法绘制图表" : "，部分技术指标样本不足"}。
-              {hkHistoryError ? ` 获取失败：${hkHistoryError}。` : ""}
-              {" 点击右上角“刷新行情”重试；若持续失败，请到“设置 → 本机工具 → 网络代理”检查“腾讯日 K”测试结果。"}
-            </p>
-          ) : null}
-          {series.length > 1 ? <TrendCharts series={series} /> : market === "hk" ? null : <PanelFeedback kind="empty" description="行情数据不足，暂时无法绘制图表。其他已取得的指标仍可查看。" />}
-        </section>
-        <FundamentalSnapshot
+        <ObserveTextMetrics
           stock={stock}
-          financial={financial}
-          financialStatus={financialStatus}
-          financialIssues={financialIssues}
-          action={financialAction}
-          disclosure={financialDisclosure}
-        />
-      </ObserveTextMetrics>
+          mobileRuntime={mobileRuntime}
+          signal={signal}
+          series={series}
+          capital={capital}
+          market={market}
+          marketActiveBrokerages={result.market_active_brokerages}
+          institutionalHoldings={result.institutional_holdings}
+          financialItems={financial?.items || []}
+          expandProfessionalDetails={expandProfessionalDetails}
+          stockInformation={stockInformation}
+          chart={<section className="signal-card observe-chart-card">
+            <header><h3>行情图表</h3></header>
+            {market === "hk" && series.length < 25 ? (
+              <p className="data-provenance hk-history-status" role="status" aria-live="polite">
+                港股日 K 当前有 {series.length} 条有效记录{series.length < 2 ? "，暂时无法绘制图表" : "，部分技术指标样本不足"}。
+                {hkHistoryError ? ` 获取失败：${hkHistoryError}。` : ""}
+                {" 点击“刷新行情”重试；若持续失败，请到“设置 → 本机工具 → 网络代理”检查“腾讯日 K”测试结果。"}
+              </p>
+            ) : null}
+            {market !== "hk" || series.length > 1 ? <TrendCharts series={series} market={market} /> : null}
+          </section>}
+        >
+          <FundamentalSnapshot
+            stock={stock}
+            financial={financial}
+            financialStatus={financialStatus}
+            financialIssues={financialIssues}
+            action={financialAction}
+            disclosure={financialDisclosure}
+          />
+        </ObserveTextMetrics>
 
-      <CollapsibleNotes notes={[...(result.notes || []), ...(signal?.notes || [])]} />
-      <RawJson result={result} />
+        <CollapsibleNotes notes={[...(result.notes || []), ...(signal?.notes || [])]} />
+        <RawJson result={result} />
       </ObservationPanelFrame>
     </div>
   );
@@ -500,7 +508,6 @@ export function FundamentalSnapshot({ stock, financial, financialStatus, financi
           {financialStatus && <p className="data-provenance" role="status">{financialStatus}</p>}
         </div>
         <div className="observe-fundamental-periods">
-          <time><span>行情</span>{formatObserveTime(snapshot.quoteTime)}</time>
           {financial?.latest_disclosure_period ? <time><span>最新披露</span>{financial.latest_disclosure_period}</time> : null}
           <time><span>报告期</span>{snapshot.financialPeriod}</time>
           {action}
@@ -557,6 +564,8 @@ function ObserveTextMetrics({
   institutionalHoldings,
   financialItems,
   expandProfessionalDetails,
+  chart,
+  stockInformation,
   children,
 }: {
   stock: StockItem;
@@ -569,6 +578,8 @@ function ObserveTextMetrics({
   institutionalHoldings?: InstitutionalHoldingsSnapshot | null;
   financialItems: FinancialIndicatorItem[];
   expandProfessionalDetails: boolean;
+  chart: ReactNode;
+  stockInformation?: ReactNode;
   children?: ReactNode;
 }) {
   const [professionalDetailsOpen, setProfessionalDetailsOpen] = useState(expandProfessionalDetails);
@@ -596,38 +607,34 @@ function ObserveTextMetrics({
     return value;
   }, [series, mobileRuntime]);
 
-  const sections: Array<{ title: string; items: Array<[string, string]> }> = [
-    {
-      title: "特殊量化明细",
-      items: specialQuant.details,
-    },
+  const supportingSections = [
     {
       title: "行情与估值",
       items: compactMetricItems([
-        ["最新价", market === "hk" ? formatHkPrice(close) : formatPrice(close)],
-        ["涨跌额", formatSignedNumber(change)],
-        ["涨跌幅", market === "hk" ? formatHkSignedPercent(changePct) : formatSignedPercent(changePct)],
+        ["涨跌额", market === "hk" ? "--" : formatSignedNumber(change)],
         [market === "hk" ? "最新日 K 成交量" : "成交量", formatNumber(latest?.volume)],
+        ["总市值", market === "hk" ? "--" : formatMarketCap(stock)],
         ["市盈率", formatNumber(stock.pe)],
         ["市净率", formatNumber(stock.pb)],
         ["ROE", formatRatioPercent(stock.roe)],
         ["股息率", formatRatioPercent(stock.dividend_yield)],
-        ["总市值", formatMarketCap(stock)],
-        ["行情时间", formatObserveTime(market === "hk" && stock.price != null ? stock.quote_time : stock.quote_time || signal?.date || latest?.date, "--")],
       ]),
     },
     {
       title: "趋势与位置",
       items: compactMetricItems([
-        ["信号状态", signalStatusLabel(signal?.status)],
-        ["信号类型", signalTypeLabel(signal?.signal_type)],
+        ["信号类型", signal?.signal_type ? signalTypeLabel(signal.signal_type) : "--"],
         ["短期均线", formatNumber(signal?.swl ?? latest?.swl)],
         ["长期均线", formatNumber(signal?.sws ?? latest?.sws)],
         ["多空线", signal?.swl_above_sws ? "短期均线高于长期均线" : signal?.swl_above_sws === false ? "短期均线低于长期均线" : "--"],
-        ["支撑位", formatPrice(signal?.support)],
-        ["压力位", formatPrice(signal?.resistance)],
-        ["风险标记", formatList(signal?.risk_flags, riskFlagLabel)],
       ]),
+    },
+  ].map(section => ({ ...section, items: section.items.filter(([, value]) => !isMissingMetricText(value)) }))
+    .filter(section => section.items.length);
+  const detailSections = [
+    {
+      title: "特殊量化明细",
+      items: specialQuant.details,
     },
     {
       title: "KDJ 与交易信号",
@@ -682,6 +689,7 @@ function ObserveTextMetrics({
 
   const decisionItems = selectObservationDecisions(analysisItems);
   const verdict = buildObservationVerdict(signal);
+  const risks = Array.isArray(signal?.risk_flags) ? [...new Set(signal.risk_flags.map(riskFlagLabel))] : null;
   const nextSignal = buildObservationNextSignal(signal);
   const changeTone: MetricAnalysisTone = numeric(changePct) > 0 ? "positive" : numeric(changePct) < 0 ? "negative" : "neutral";
   const keyMetrics: Array<{ label: string; value: string; tone?: MetricAnalysisTone }> = market === "hk" ? [
@@ -695,17 +703,19 @@ function ObserveTextMetrics({
     { label: "支撑位", value: metricOrMissing(formatPrice(signal?.support)) },
     { label: "压力位", value: metricOrMissing(formatPrice(signal?.resistance)) },
   ];
-  const detailSections = sections;
-
   return (
     <section className="observe-text-metrics observe-decision-summary" aria-label="观察判断">
-      <header className="observe-decision-heading">
-        <h3>观察摘要</h3>
-      </header>
-
       <div className="observe-summary-lead">
         <section className={`observe-verdict ${verdict.tone}`} aria-label="当前观察结论">
+          <div className="observe-decision-heading">
+            <h3>观察摘要</h3>
+            {signal?.status && <span className={`state-pill ${signalStatusTone(signal.status)}`}>{signalStatusLabel(signal.status)}</span>}
+          </div>
           <h4>{verdict.title}</h4>
+          <p className="observe-risk-summary">
+            <strong>风险标记</strong>
+            {risks?.length ? <span>{risks.join("、")}</span> : risks ? "暂未识别到明确风险标记" : "数据源未提供"}
+          </p>
         </section>
 
         <dl className="observe-key-metrics" aria-label="关键数值">
@@ -718,6 +728,24 @@ function ObserveTextMetrics({
         </dl>
       </div>
 
+      <div className="observe-chart-desk">
+        {chart}
+        {(stockInformation || supportingSections.length > 0) && (
+          <aside className="observe-chart-facts" aria-label="行情参考">
+            {stockInformation}
+            {supportingSections.map(section => (
+              <article key={section.title} className="observe-text-metric-section">
+                <h4>{section.title}</h4>
+                <dl>
+                  {section.items.map(([label, value]) => (
+                    <div key={label}><dt>{label}</dt><dd>{value}</dd></div>
+                  ))}
+                </dl>
+              </article>
+            ))}
+          </aside>
+        )}
+      </div>
       {children}
       <CapitalQuantPanel capital={capital} market={market} />
       <PublicMarketIntelligencePanel activeBrokerages={marketActiveBrokerages} holdings={institutionalHoldings} market={market} />
@@ -1035,11 +1063,10 @@ function observationDecisionLabel(title: string): string {
 
 function buildObservationVerdict(signal?: TrendIndicatorSignal | null): { title: string; summary: string; tone: MetricAnalysisTone } {
   const tone = signalStatusTone(signal?.status);
-  const risks = Array.isArray(signal?.risk_flags) ? signal.risk_flags.map(riskFlagLabel).filter(Boolean) : [];
-  if (risks.length) {
+  if (Array.isArray(signal?.risk_flags) && signal.risk_flags.length) {
     return {
       title: tone === "negative" ? "趋势承压，先等待风险收敛" : "已有方向，但风险尚未解除",
-      summary: `当前识别到${risks.slice(0, 3).join("、")}。先确认风险信号是否消退，再判断趋势是否成立。`,
+      summary: "先确认风险信号是否消退，再判断趋势是否成立。",
       tone: tone === "negative" ? "negative" : "warning",
     };
   }

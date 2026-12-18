@@ -108,6 +108,7 @@ export function Header({
               placeholder="股票代码 / 股票名称"
               resolveBareCode
             />
+            <kbd className="search-key" aria-hidden="true">Ctrl K</kbd>
           </div>
         </div>
 

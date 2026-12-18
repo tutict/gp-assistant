@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { LocateFixed, Maximize2, Minimize2, ZoomIn, ZoomOut } from "lucide-react";
 import type { TrendIndicatorPoint } from "../../types";
 import {
@@ -13,7 +13,8 @@ import {
   type KlineBar,
   type KlinePeriod,
 } from "../../lib/kline";
-import { formatNumber, formatPrice } from "../../lib/format";
+import { formatNumber, formatPrice, formatTradeDate } from "../../lib/format";
+import { formatHkPrice } from "../../lib/hkFormat";
 import { isMobileTauriRuntime } from "../../lib/tauri";
 import { useMediaQuery } from "../../hooks/useMediaQuery";
 
@@ -36,87 +37,48 @@ const MA_DEFINITIONS = [
 ] as const;
 
 type SeriesPoint = { date: string; [key: string]: number | string };
-type LayoutMode = "mobile" | "desktop";
 
 const klineDirectionClass = (value: number, reference: number | null | undefined) =>
   `kline-${marketDirection(value, reference)}`;
 const macdDirectionClass = (value: number) => `macd-${marketDirection(value, 0)}`;
 
-type ChartLayout = {
-  mode: LayoutMode;
-  width: number;
-  priceTop: number;
-  priceHeight: number;
-  volumeTop: number;
-  volumeHeight: number;
-  macdTop: number;
-  macdHeight: number;
-  rsiTop?: number;
-  rsiHeight?: number;
-  dmaTop?: number;
-  dmaHeight?: number;
-  mtmTop?: number;
-  mtmHeight?: number;
-  kdjTop?: number;
-  kdjHeight?: number;
-  height: number;
-};
+// Keep SVG units aligned with CSS pixels as the desk, font scale and fullscreen size change.
+function usePlotSize() {
+  const ref = useRef<HTMLDivElement>(null);
+  const [size, setSize] = useState({ width: 1180, height: 640 });
+  useEffect(() => {
+    if (!ref.current || typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(([entry]) => {
+      const { width, height } = entry.contentRect;
+      if (width && height) setSize({ width, height });
+    });
+    observer.observe(ref.current);
+    return () => observer.disconnect();
+  }, []);
+  return { ref, ...size };
+}
 
-const MOBILE_LAYOUT: ChartLayout = {
-  mode: "mobile",
-  width: 720,
-  priceTop: 18,
-  priceHeight: 300,
-  macdTop: 352,
-  macdHeight: 96,
-  rsiTop: 468,
-  rsiHeight: 90,
-  volumeTop: 580,
-  volumeHeight: 118,
-  height: 708,
-};
+export function TrendCharts({ series, market = "cn" }: { series: TrendIndicatorPoint[]; market?: "cn" | "hk" }) {
+  const dailyBars = useMemo(() => toDailyBars(series), [series]);
+  if (dailyBars.length < 2) {
+    return (
+      <div className="kline-empty-state" role="status">
+        <strong>{series.length < 2 ? "行情数据不足，暂时无法绘制图表。" : "暂无可用 K 线数据"}</strong>
+        <span>完整日 K {dailyBars.length} 条，至少需要两条含开、高、低、收的记录。请刷新行情后重试。</span>
+      </div>
+    );
+  }
+  return <KlineWorkspace dailyBars={dailyBars} market={market} />;
+}
 
-const MOBILE_LANDSCAPE_LAYOUT: ChartLayout = {
-  mode: "mobile",
-  width: 1180,
-  priceTop: 10,
-  priceHeight: 160,
-  macdTop: 198,
-  macdHeight: 62,
-  rsiTop: 282,
-  rsiHeight: 58,
-  volumeTop: 358,
-  volumeHeight: 52,
-  height: 420,
-};
-
-const DESKTOP_LAYOUT: ChartLayout = {
-  mode: "desktop",
-  width: 1180,
-  priceTop: 20,
-  priceHeight: 260,
-  volumeTop: 306,
-  volumeHeight: 78,
-  macdTop: 412,
-  macdHeight: 74,
-  dmaTop: 514,
-  dmaHeight: 74,
-  mtmTop: 616,
-  mtmHeight: 74,
-  kdjTop: 718,
-  kdjHeight: 74,
-  height: 802,
-};
-
-export function TrendCharts({ series }: { series: TrendIndicatorPoint[] }) {
-  const mobileRuntime = useMediaQuery("(max-width: 768px)");
+function KlineWorkspace({ dailyBars, market }: { dailyBars: KlineBar[]; market: "cn" | "hk" }) {
+  const mobileRuntime = useMediaQuery("(max-width: 768px), (orientation: landscape) and (max-height: 768px) and (pointer: coarse), (max-width: 980px) and (max-height: 560px)");
   const workspaceRef = useRef<HTMLDivElement>(null);
   const nativeFullscreenRef = useRef(false);
   const [period, setPeriod] = useState<KlinePeriod>("daily");
   const [visibleCount, setVisibleCount] = useState(() => (mobileRuntime ? MOBILE_DEFAULT_VISIBLE_BARS : DEFAULT_VISIBLE_BARS));
   const [endIndex, setEndIndex] = useState<number | null>(null);
   const [isFullscreen, setIsFullscreen] = useState(false);
-  const dailyBars = useMemo(() => toDailyBars(series), [series]);
   const bars = useMemo(() => aggregateBars(dailyBars, period), [dailyBars, period]);
 
   useEffect(() => {
@@ -125,8 +87,9 @@ export function TrendCharts({ series }: { series: TrendIndicatorPoint[] }) {
   }, [period, bars.length]);
 
   useEffect(() => {
+    const workspace = workspaceRef.current;
     const handleFullscreenChange = () => {
-      const ownsFullscreen = document.fullscreenElement === workspaceRef.current;
+      const ownsFullscreen = workspace && document.fullscreenElement === workspace;
       if (ownsFullscreen) {
         nativeFullscreenRef.current = true;
         setIsFullscreen(true);
@@ -139,14 +102,13 @@ export function TrendCharts({ series }: { series: TrendIndicatorPoint[] }) {
     document.addEventListener("fullscreenchange", handleFullscreenChange);
     return () => {
       document.removeEventListener("fullscreenchange", handleFullscreenChange);
-      document.documentElement.classList.remove("kline-mobile-fullscreen");
-      if (nativeFullscreenRef.current) void exitChartFullscreen(workspaceRef.current);
+      if (nativeFullscreenRef.current) void exitChartFullscreen(workspace);
     };
   }, []);
 
   useEffect(() => {
-    document.documentElement.classList.toggle("kline-mobile-fullscreen", isFullscreen);
     if (!isFullscreen) return;
+    document.documentElement.classList.add("observe-chart-fullscreen");
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape" && !document.fullscreenElement) {
         setIsFullscreen(false);
@@ -154,7 +116,10 @@ export function TrendCharts({ series }: { series: TrendIndicatorPoint[] }) {
       }
     };
     window.addEventListener("keydown", handleKeyDown);
-    return () => window.removeEventListener("keydown", handleKeyDown);
+    return () => {
+      window.removeEventListener("keydown", handleKeyDown);
+      document.documentElement.classList.remove("observe-chart-fullscreen");
+    };
   }, [isFullscreen]);
 
   const enterFullscreen = async () => {
@@ -185,21 +150,6 @@ export function TrendCharts({ series }: { series: TrendIndicatorPoint[] }) {
     void (isFullscreen ? leaveFullscreen() : enterFullscreen());
   };
 
-  if (dailyBars.length < 2) {
-    return (
-      <div className="signal-chart-stack kline-workspace kline-market-workspace">
-        <section className="chart-wrap kline-chart kline-market-chart">
-          <header className="kline-market-header">
-            <div className="kline-instrument-toolbar">
-              <PeriodTabs period={period} onPeriodChange={setPeriod} />
-            </div>
-          </header>
-          <div className="kline-empty-state">暂无可用 K 线数据</div>
-        </section>
-      </div>
-    );
-  }
-
   const effectiveCount = clampChartVisibleCount(visibleCount, bars.length);
   const visibleBounds = chartVisibleBounds(bars.length);
   const effectiveEnd = Math.min(Math.max(endIndex ?? bars.length, Math.min(effectiveCount, bars.length)), bars.length);
@@ -226,6 +176,7 @@ export function TrendCharts({ series }: { series: TrendIndicatorPoint[] }) {
       data-fullscreen={isFullscreen ? "true" : "false"}
     >
       <CandlestickChart
+        market={market}
         period={period}
         onPeriodChange={setPeriod}
         allBars={bars}
@@ -267,6 +218,7 @@ function PeriodTabs({ period, onPeriodChange }: { period: KlinePeriod; onPeriodC
 }
 
 function CandlestickChart({
+  market,
   period,
   onPeriodChange,
   allBars,
@@ -284,6 +236,7 @@ function CandlestickChart({
   canZoomOut,
   isAtLatest,
 }: {
+  market: "cn" | "hk";
   period: KlinePeriod;
   onPeriodChange: (period: KlinePeriod) => void;
   allBars: KlineBar[];
@@ -301,27 +254,34 @@ function CandlestickChart({
   canZoomOut: boolean;
   isAtLatest: boolean;
 }) {
-  const layout = mobileRuntime ? (isFullscreen ? MOBILE_LANDSCAPE_LAYOUT : MOBILE_LAYOUT) : DESKTOP_LAYOUT;
-  const { width, priceTop, priceHeight, volumeTop, volumeHeight, macdTop, macdHeight, height } = layout;
+  const { ref: plotRef, width, height } = usePlotSize();
+  const priceText = market === "hk" ? formatHkPrice : formatPrice;
+  const priceTop = 16;
+  const priceHeight = Math.round(height * (mobileRuntime ? 0.49 : 0.42)) - priceTop;
+  const panelStep = (height - priceTop - priceHeight) / (mobileRuntime ? 3 : 5);
+  const panelTop = (index: number) => priceTop + priceHeight + index * panelStep + 12;
+  const panelHeight = Math.max(8, panelStep - 20);
+  const volumeTop = panelTop(mobileRuntime ? 2 : 0);
+  const macdTop = panelTop(mobileRuntime ? 0 : 1);
+  const kdjTop = panelTop(mobileRuntime ? 1 : 4);
   const plotInsetStart = 8;
-  const currentPriceLabelWidth = mobileRuntime ? 68 : 76;
+  const currentPriceLabelWidth = width < 500 ? 64 : 80;
   const plotInsetEnd = currentPriceLabelWidth + 8;
 
   const priceMax = Math.max(...visibleBars.map((bar) => bar.high));
   const priceMin = Math.min(...visibleBars.map((bar) => bar.low));
-  const pricePadding = Math.max((priceMax - priceMin) * 0.08, 0.01);
+  const pricePadding = Math.max((priceMax - priceMin) * 0.08, market === "hk" ? 0.001 : 0.01);
   const priceUpper = priceMax + pricePadding;
   const priceLower = priceMin - pricePadding;
   const priceRange = priceUpper - priceLower || 1;
   const yPrice = (value: number) => priceTop + (1 - (value - priceLower) / priceRange) * priceHeight;
 
-  const plotWidth = Math.max(width - plotInsetStart - plotInsetEnd, visibleBars.length);
+  const plotWidth = Math.max(width - plotInsetStart - plotInsetEnd, 1);
   const slot = plotWidth / Math.max(visibleBars.length, 1);
   const dragStepPixels = Math.max(slot * (mobileRuntime ? 1.3 : 1), mobileRuntime ? 12 : 6);
   const dragDeadZonePixels = mobileRuntime ? 10 : 6;
   const bodyWidth = Math.max(1, Math.min(slot * 0.62, mobileRuntime ? 12 : 9));
   const center = (index: number) => plotInsetStart + (index + 0.5) * slot;
-  const xByAbsoluteIndex = (index: number) => center(index - visibleStart);
   const [selectedDate, setSelectedDate] = useState<string | null>(null);
 
   const indicators = useMemo(() => {
@@ -334,20 +294,13 @@ function CandlestickChart({
       kdj: computeKdj(allBars),
     };
   }, [allBars]);
-  const maLines = indicators.averages.map(({ values, ...definition }) => {
-    return {
-      ...definition,
-      latest: values[visibleEnd - 1],
-      points: values
-        .slice(visibleStart, visibleEnd)
-        .map((value, index) => {
-          if (value == null) return null;
-          return `${xByAbsoluteIndex(visibleStart + index).toFixed(2)},${yPrice(value).toFixed(2)}`;
-        })
-        .filter(Boolean)
-        .join(" "),
-    };
-  });
+  const maLines = useMemo(() => indicators.averages.map(line => ({
+    ...line,
+    points: line.values.slice(visibleStart, visibleEnd).map((value, index) => value == null
+      ? null
+      : `${center(index).toFixed(2)},${yPrice(value).toFixed(2)}`
+    ).filter(Boolean).join(" "),
+  })), [indicators, visibleStart, visibleEnd, slot, priceLower, priceRange, priceHeight]);
 
   const macd = indicators.macd.slice(visibleStart, visibleEnd);
   const dmaSeries = indicators.dma.slice(visibleStart, visibleEnd);
@@ -368,19 +321,47 @@ function CandlestickChart({
   const latestDirectionClass = klineDirectionClass(latest.close, latestPrevious?.close);
   const selectedX = selectedIndex >= 0 ? center(selectedIndex) : null;
   const selectedY = selectedBar ? yPrice(selectedBar.close) : null;
-  const startDate = visibleBars[0]?.date || "";
-  const endDate = visibleBars[visibleBars.length - 1]?.date || "";
-  const visibleRange = `${startDate} - ${endDate}`;
-  const priceTicks = buildTicks(priceLower, priceUpper, 5);
+  const startDate = formatTradeDate(visibleBars[0].date);
+  const endDate = formatTradeDate(latest.date);
+  const priceTicks = buildTicks(priceLower, priceUpper, priceHeight < 160 ? 3 : 5);
   const currentPriceY = yPrice(latest.close);
   const currentPriceLabelX = width - plotInsetEnd;
   const currentPriceLabelY = Math.max(priceTop, Math.min(priceTop + priceHeight - 24, currentPriceY - 12));
+  const inspectorId = useId();
+  const clipId = useId();
+  const pinnedDate = useRef<string | null>(null);
 
-  const getBarIndexFromPointer = (event: React.PointerEvent<SVGSVGElement>) => {
+  const selectDate = (date: string | null) => {
+    pinnedDate.current = date;
+    setSelectedDate(date);
+  };
+  const handleKeyDown = (event: React.KeyboardEvent<SVGSVGElement>) => {
+    let index = selectedIndex < 0 ? visibleBars.length - 1 : selectedIndex;
+    switch (event.key) {
+      case "ArrowLeft": index -= 1; break;
+      case "ArrowRight": index += 1; break;
+      case "Home": index = 0; break;
+      case "End": index = visibleBars.length - 1; break;
+      case "Escape":
+        if (!selectedBar) return;
+        event.stopPropagation();
+        selectDate(null);
+        return;
+      default: return;
+    }
+    event.preventDefault();
+    selectDate(visibleBars[Math.max(0, Math.min(visibleBars.length - 1, index))].date);
+  };
+
+  const pointerX = (event: React.PointerEvent<SVGSVGElement>) => {
+    // The portrait WebView fallback rotates the entire fullscreen workspace.
+    const matrix = event.currentTarget.getScreenCTM?.();
+    if (matrix) return new DOMPoint(event.clientX, event.clientY).matrixTransform(matrix.inverse()).x;
     const bounds = event.currentTarget.getBoundingClientRect();
-    const relativeX = ((event.clientX - bounds.left) / Math.max(bounds.width, 1)) * width;
-    const index = Math.floor((relativeX - plotInsetStart) / Math.max(slot, 1));
-    if (!Number.isFinite(index)) return null;
+    return ((event.clientX - bounds.left) / Math.max(bounds.width, 1)) * width;
+  };
+  const getBarIndexFromPointer = (event: React.PointerEvent<SVGSVGElement>) => {
+    const index = Math.floor((pointerX(event) - plotInsetStart) / slot);
     return Math.max(0, Math.min(visibleBars.length - 1, index));
   };
 
@@ -390,9 +371,10 @@ function CandlestickChart({
   const onPointerDown = (event: React.PointerEvent<SVGSVGElement>) => {
     event.preventDefault();
     pointersRef.current.set(event.pointerId, { x: event.clientX, y: event.clientY });
-    setSelectedDate(null);
+    event.currentTarget.focus?.({ preventScroll: true });
     event.currentTarget.setPointerCapture(event.pointerId);
     if (pointersRef.current.size >= 2) {
+      selectDate(null);
       const [first, second] = Array.from(pointersRef.current.values());
       pinchRef.current = {
         startDistance: Math.max(1, Math.hypot(first.x - second.x, first.y - second.y)),
@@ -402,7 +384,7 @@ function CandlestickChart({
       dragRef.current = null;
       return;
     }
-    dragRef.current = { pointerId: event.pointerId, startX: event.clientX, startEnd: visibleEnd, lastTargetEnd: visibleEnd, moved: false };
+    dragRef.current = { pointerId: event.pointerId, startX: pointerX(event), startEnd: visibleEnd, lastTargetEnd: visibleEnd, moved: false };
   };
   const onPointerMove = (event: React.PointerEvent<SVGSVGElement>) => {
     if (pointersRef.current.has(event.pointerId)) {
@@ -421,14 +403,21 @@ function CandlestickChart({
       return;
     }
     const drag = dragRef.current;
-    if (!drag || drag.pointerId !== event.pointerId) return;
-    const deltaX = drag.startX - event.clientX;
+    if (!drag) {
+      if (event.pointerType === "mouse" && !pinnedDate.current) {
+        setSelectedDate(visibleBars[getBarIndexFromPointer(event)]?.date ?? null);
+      }
+      return;
+    }
+    if (drag.pointerId !== event.pointerId) return;
+    const deltaX = drag.startX - pointerX(event);
     if (Math.abs(deltaX) < dragDeadZonePixels) return;
     event.preventDefault();
     const deltaBars = deltaX >= 0 ? Math.floor(deltaX / dragStepPixels) : Math.ceil(deltaX / dragStepPixels);
     if (deltaBars === 0) return;
     const targetEnd = drag.startEnd + deltaBars;
     if (targetEnd !== drag.lastTargetEnd) {
+      selectDate(null);
       drag.moved = true;
       onDragTo(targetEnd);
       drag.lastTargetEnd = targetEnd;
@@ -451,43 +440,42 @@ function CandlestickChart({
     event.preventDefault();
     dragRef.current = null;
     if (commitSelection && !drag.moved) {
-      const targetIndex = getBarIndexFromPointer(event);
-      if (targetIndex !== null) setSelectedDate(visibleBars[targetIndex]?.date || null);
+      const date = visibleBars[getBarIndexFromPointer(event)]?.date;
+      selectDate(date === pinnedDate.current ? null : date ?? null);
     }
   };
 
-  const inspectorWidth = mobileRuntime ? 142 : 168;
-  const inspectorHeight = mobileRuntime ? 88 : 96;
-  const mobileInspectorX = selectedX !== null && selectedX > width * 0.55 ? 10 : width - inspectorWidth - 10;
-  const rawInspectorX = mobileRuntime
-    ? mobileInspectorX
-    : selectedX !== null && selectedX > width - inspectorWidth - 18
-      ? selectedX - inspectorWidth - 10
-      : (selectedX ?? 0) + 10;
-  const inspectorX = Math.max(8, Math.min(width - inspectorWidth - 8, rawInspectorX));
-  const inspectorY = mobileRuntime
-    ? priceTop + 8
-    : selectedY !== null && selectedY > priceTop + inspectorHeight + 16
-      ? selectedY - inspectorHeight - 10
-      : priceTop + 12;
-  const inspectorTextX = inspectorX + (mobileRuntime ? 8 : 10);
-  const inspectorTitleY = inspectorY + (mobileRuntime ? 16 : 18);
-  const inspectorTextY = inspectorY + (mobileRuntime ? 32 : 38);
-  const inspectorLineGap = mobileRuntime ? 12 : 14;
+  const stats = (
+    <div
+      id={inspectorId}
+      className="kline-stats"
+      role={selectedBar ? "tooltip" : undefined}
+      aria-label={selectedBar ? "选中K线" : isAtLatest ? "当前周期最新K线" : "当前历史区间末端K线"}
+      data-side={selectedX !== null && selectedX > width / 2 ? "left" : "right"}
+    >
+      <span>{selectedBar ? "选中" : isAtLatest ? "最新" : "区间末"} {formatTradeDate(inspectedBar.date)}</span>
+      <span>开 {priceText(inspectedBar.open)}</span>
+      <span>高 {priceText(inspectedBar.high)}</span>
+      <span>低 {priceText(inspectedBar.low)}</span>
+      <span>收 {priceText(inspectedBar.close)}</span>
+      <span className={klineDirectionClass(inspectedChangePercent ?? 0, 0)}>涨跌 {formatSignedPercent(inspectedChangePercent)}</span>
+      <span>量 {formatNumber(inspectedBar.volume)}</span>
+    </div>
+  );
 
   return (
     <section className={`chart-wrap kline-chart kline-market-chart ${mobileRuntime ? "mobile-chart" : "desktop-chart"}`}>
       <header className="kline-market-header">
         <div className="kline-instrument-toolbar">
-          <PeriodTabs period={period} onPeriodChange={onPeriodChange} />
+          <PeriodTabs period={period} onPeriodChange={next => { selectDate(null); onPeriodChange(next); }} />
           <div className="kline-nav" aria-label="K线视图工具">
-            <button type="button" onClick={() => onZoom("in")} disabled={!canZoomIn} aria-label="放大K线" title="减少当前可见K线数量">
+            <button type="button" onClick={() => { selectDate(null); onZoom("in"); }} disabled={!canZoomIn} aria-label="放大K线" title="减少当前可见K线数量">
               <ZoomIn aria-hidden="true" /><span>放大</span>
             </button>
-            <button type="button" onClick={() => onZoom("out")} disabled={!canZoomOut} aria-label="缩小K线" title="增加当前可见K线数量">
+            <button type="button" onClick={() => { selectDate(null); onZoom("out"); }} disabled={!canZoomOut} aria-label="缩小K线" title="增加当前可见K线数量">
               <ZoomOut aria-hidden="true" /><span>缩小</span>
             </button>
-            <button type="button" onClick={onReturnLatest} disabled={isAtLatest} aria-label="回到最新K线" title="回到最近交易日">
+            <button type="button" onClick={() => { selectDate(null); onReturnLatest(); }} disabled={isAtLatest && !selectedBar} aria-label="回到最新K线" title="回到最近交易日">
               <LocateFixed aria-hidden="true" /><span>最新</span>
             </button>
             <button
@@ -503,113 +491,104 @@ function CandlestickChart({
           </div>
         </div>
         <div className="kline-legend" aria-label="均线">
-          <span>日线</span>
+          <span>{periodLabel(period)} · 均线</span>
           {maLines.map((line) => (
-            <span key={line.window} className={line.className}>{line.label}:{formatNumber(line.latest)}</span>
+            <span key={line.window} className={line.className}>{line.label} {priceText(line.values[inspectedAbsoluteIndex])}</span>
           ))}
         </div>
       </header>
-      <svg
-        viewBox={`0 0 ${width} ${height}`}
-        role="img"
-        aria-label={`${periodLabel(period)}K线图`}
-        className="kline-plot kline-market-plot"
-        style={{ touchAction: mobileRuntime ? "none" : "pan-y" }}
-        onPointerDown={onPointerDown}
-        onPointerMove={onPointerMove}
-        onPointerUp={endGesture}
-        onPointerCancel={(event) => endGesture(event, false)}
-      >
-        <rect className="kline-plot-bg" x="0" y="0" width={width} height={height} />
-        {priceTicks.map((tick) => {
-          const y = yPrice(tick);
-          return (
-            <g key={`price-${tick}`}>
-              <line className="kline-grid-line" x1={plotInsetStart} x2={width - plotInsetEnd} y1={y} y2={y} />
-              {mobileRuntime
-                ? <text className="kline-axis-label left" x="18" y={y + 4}>{formatPrice(tick)}</text>
-                : <text className="kline-axis-label right" x={width - 18} y={y + 4}>{formatPrice(tick)}</text>}
-            </g>
-          );
-        })}
-        <line className={`kline-current-line ${latestDirectionClass}`} x1={plotInsetStart} x2={currentPriceLabelX} y1={currentPriceY} y2={currentPriceY} />
-        {visibleBars.map((bar, index) => {
-          const cx = center(index);
-          const bodyTop = Math.min(yPrice(bar.open), yPrice(bar.close));
-          const bodyHeight = Math.max(1, Math.abs(yPrice(bar.close) - yPrice(bar.open)));
-          return (
-            <g key={`${bar.date}-${index}`} className={`kline-candle ${klineDirectionClass(bar.close, bar.open)} ${selectedDate === bar.date ? "selected" : ""}`}>
-              <line className="kline-wick" x1={cx} x2={cx} y1={yPrice(bar.high)} y2={yPrice(bar.low)} stroke="currentColor" />
-              <rect className="kline-body" x={cx - bodyWidth / 2} y={bodyTop} width={bodyWidth} height={bodyHeight} fill="currentColor" />
-            </g>
-          );
-        })}
-        {maLines.map((line) => (line.points ? <polyline key={`ma-${line.window}`} className={line.className} points={line.points} fill="none" /> : null))}
-        <g className={`kline-last-price ${latestDirectionClass}`} pointerEvents="none">
-          <rect x={currentPriceLabelX} y={currentPriceLabelY} width={currentPriceLabelWidth} height="24" rx="4" />
-          <text x={currentPriceLabelX + currentPriceLabelWidth / 2} y={currentPriceLabelY + 16}>{formatPrice(latest.close)}</text>
-        </g>
-        {mobileRuntime ? (
-          <>
-            <rect className="kline-subpanel-bg" x="0" y={macdTop - 12} width={width} height={macdHeight + 24} />
-            <PanelBorder width={width} y={macdTop - 12} />
-            <MacdLayer series={macd} top={macdTop} height={macdHeight} width={width} center={center} barWidth={bodyWidth} />
-            <PanelTitle x={10} y={macdTop + 14} label="MACD" />
-            <rect className="kline-subpanel-bg" x="0" y={(layout.rsiTop || 0) - 12} width={width} height={(layout.rsiHeight || 0) + 24} />
-            <PanelBorder width={width} y={(layout.rsiTop || 0) - 12} />
-            <KdjLayer series={kdjSeries} top={layout.rsiTop || 0} height={layout.rsiHeight || 0} width={width} center={center} />
-            <PanelTitle x={10} y={(layout.rsiTop || 0) + 14} label="KDJ" />
-            <rect className="kline-subpanel-bg" x="0" y={volumeTop - 12} width={width} height={volumeHeight + 24} />
-            <PanelBorder width={width} y={volumeTop - 12} />
-            <VolumeLayer bars={visibleBars} volumes={volumes} max={volumeMax} top={volumeTop} height={volumeHeight} center={center} barWidth={bodyWidth} />
-            <PanelTitle x={10} y={volumeTop + 14} label="VOL" />
-          </>
-        ) : (
-          <>
-            <PanelBorder width={width} y={volumeTop - 12} />
-            <VolumeLayer bars={visibleBars} volumes={volumes} max={volumeMax} top={volumeTop} height={volumeHeight} center={center} barWidth={bodyWidth} />
-            <PanelTitle x={8} y={volumeTop + 14} label={`成交量  总量:${formatWan(volumeMax)}`} />
-            <PanelBorder width={width} y={macdTop - 12} />
-            <MacdLayer series={macd} top={macdTop} height={macdHeight} width={width} center={center} barWidth={bodyWidth} />
-            <PanelTitle x={8} y={macdTop + 14} label="MACD  (12,26,9)" />
-            <PanelBorder width={width} y={(layout.dmaTop || 0) - 12} />
-            <MultiLineLayer series={dmaSeries} top={layout.dmaTop || 0} height={layout.dmaHeight || 0} width={width} center={center} keys={["ddd", "ama"]} classNames={["line-dma", "line-ama"]} includeZero />
-            <PanelTitle x={8} y={(layout.dmaTop || 0) + 14} label="新DMA   AMA / DDD" />
-            <PanelBorder width={width} y={(layout.mtmTop || 0) - 12} />
-            <MultiLineLayer series={mtmSeries} top={layout.mtmTop || 0} height={layout.mtmHeight || 0} width={width} center={center} keys={["mtm", "mamtm"]} classNames={["line-mtm", "line-mamtm"]} includeZero />
-            <PanelTitle x={8} y={(layout.mtmTop || 0) + 14} label="MTM   MTM / MAMTM" />
-            <PanelBorder width={width} y={(layout.kdjTop || 0) - 12} />
-            <MultiLineLayer series={kdjSeries} top={layout.kdjTop || 0} height={layout.kdjHeight || 0} width={width} center={center} keys={["k", "d", "j"]} classNames={["line-k", "line-d", "line-j"]} />
-            <PanelTitle x={8} y={(layout.kdjTop || 0) + 14} label="KDJ   (9,3,3)" />
-          </>
-        )}
-        {selectedBar && selectedX !== null && selectedY !== null && (
-          <g className="kline-inspector" pointerEvents="none">
-            <line className="kline-inspector-line" x1={selectedX} x2={selectedX} y1={priceTop} y2={height - 8} />
-            <circle className="kline-inspector-dot" cx={selectedX} cy={selectedY} r="3.8" />
-            <rect className="kline-inspector-card" x={inspectorX} y={inspectorY} width={inspectorWidth} height={inspectorHeight} rx={mobileRuntime ? 6 : 5} />
-            <text className="kline-inspector-title" x={inspectorTextX} y={inspectorTitleY}>{selectedBar.date}</text>
-            <text className="kline-inspector-text" x={inspectorTextX} y={inspectorTextY}>
-              <tspan x={inspectorTextX}>开 {formatPrice(selectedBar.open)}</tspan>
-              <tspan x={inspectorTextX} dy={inspectorLineGap}>高 {formatPrice(selectedBar.high)}</tspan>
-              <tspan x={inspectorTextX} dy={inspectorLineGap}>低 {formatPrice(selectedBar.low)}</tspan>
-              <tspan x={inspectorTextX} dy={inspectorLineGap}>收 {formatPrice(selectedBar.close)}</tspan>
-              <tspan x={inspectorTextX} dy={inspectorLineGap}>量 {formatNumber(selectedBar.volume)}</tspan>
-            </text>
+      <div className="kline-plot-area" ref={plotRef}>
+        <svg
+          viewBox={`0 0 ${width} ${height}`}
+          role="img"
+          tabIndex={0}
+          aria-describedby={inspectorId}
+          aria-label={`${periodLabel(period)}线图`}
+          className="kline-plot kline-market-plot"
+          style={{ touchAction: isFullscreen ? "none" : "pan-y" }}
+          onKeyDown={handleKeyDown}
+          onPointerLeave={() => { if (!pinnedDate.current) setSelectedDate(null); }}
+          onPointerDown={onPointerDown}
+          onPointerMove={onPointerMove}
+          onPointerUp={endGesture}
+          onPointerCancel={(event) => endGesture(event, false)}
+        >
+          <desc>点击固定或取消十字线，左右键逐条查看，Esc 取消选择</desc>
+          <defs>
+            <clipPath id={clipId}><rect width={currentPriceLabelX} height={priceTop + priceHeight} /></clipPath>
+          </defs>
+          <rect className="kline-plot-bg" x="0" y="0" width={width} height={height} />
+          {buildTicks(plotInsetStart, currentPriceLabelX, width < 500 ? 5 : 7).map(x => (
+            <line key={x} className="kline-grid-line" x1={x} x2={x} y1={priceTop} y2={height - 8} />
+          ))}
+          {priceTicks.map((tick) => {
+            const y = yPrice(tick);
+            return (
+              <g key={`price-${tick}`}>
+                <line className="kline-grid-line" x1={plotInsetStart} x2={width - plotInsetEnd} y1={y} y2={y} />
+                {(y < currentPriceLabelY - 8 || y > currentPriceLabelY + 32) &&
+                  <text className="kline-axis-label right" x={width - 12} y={y + 4}>{priceText(tick)}</text>}
+              </g>
+            );
+          })}
+          <line className={`kline-current-line ${latestDirectionClass}`} x1={plotInsetStart} x2={currentPriceLabelX} y1={currentPriceY} y2={currentPriceY} />
+          {visibleBars.map((bar, index) => {
+            const cx = center(index);
+            const bodyTop = Math.min(yPrice(bar.open), yPrice(bar.close));
+            const bodyHeight = Math.max(1, Math.abs(yPrice(bar.close) - yPrice(bar.open)));
+            return (
+              <g key={`${bar.date}-${index}`} className={`kline-candle ${klineDirectionClass(bar.close, bar.open)} ${selectedDate === bar.date ? "selected" : ""}`}>
+                <line className="kline-wick" x1={cx} x2={cx} y1={yPrice(bar.high)} y2={yPrice(bar.low)} stroke="currentColor" />
+                <rect className="kline-body" x={cx - bodyWidth / 2} y={bodyTop} width={bodyWidth} height={bodyHeight} fill="currentColor" />
+              </g>
+            );
+          })}
+          <g clipPath={`url(#${clipId})`}>
+            {maLines.map((line) => (line.points ? <polyline key={`ma-${line.window}`} className={line.className} points={line.points} fill="none" /> : null))}
           </g>
-        )}
-      </svg>
-      <div className="chart-labels"><span>{visibleRange}</span><span>{periodLabel(period)} · {visibleBars.length}/{allBars.length}</span></div>
-      <div className="kline-stats" aria-label={selectedBar ? "选中K线" : isAtLatest ? "当前周期最新K线" : "当前历史区间末端K线"}>
-        <span>{selectedBar ? "选中" : isAtLatest ? "最新" : "区间末"} {inspectedBar?.date || "--"}</span>
-        <span>开 {formatPrice(inspectedBar?.open)}</span>
-        <span>高 {formatPrice(inspectedBar?.high)}</span>
-        <span>低 {formatPrice(inspectedBar?.low)}</span>
-        <span>收 {formatPrice(inspectedBar?.close)}</span>
-        <span className={klineDirectionClass(inspectedChangePercent ?? 0, 0)}>
-          涨跌 {formatSignedPercent(inspectedChangePercent)}
-        </span>
-        <span>量 {formatNumber(inspectedBar?.volume)}</span>
+          <g className={`kline-last-price ${latestDirectionClass}`} pointerEvents="none">
+            <rect x={currentPriceLabelX} y={currentPriceLabelY} width={currentPriceLabelWidth} height="24" rx="4" />
+            <text x={currentPriceLabelX + currentPriceLabelWidth / 2} y={currentPriceLabelY + 16}>{priceText(latest.close)}</text>
+          </g>
+          <PanelBorder width={width} y={volumeTop - 4} />
+          <VolumeLayer bars={visibleBars} volumes={volumes} max={volumeMax} top={volumeTop} height={panelHeight} center={center} barWidth={bodyWidth} />
+          <PanelTitle x={width - 12} y={volumeTop + 12} label="成交量" />
+          <PanelBorder width={width} y={macdTop - 4} />
+          <MacdLayer series={macd} top={macdTop} height={panelHeight} width={currentPriceLabelX} center={center} barWidth={bodyWidth} />
+          <PanelTitle x={width - 12} y={macdTop + 12} label="MACD" />
+          {panelHeight > 40 && <PanelTitle x={width - 12} y={macdTop + 32} label="12,26,9" />}
+          {!mobileRuntime && (
+            <>
+              <PanelBorder width={width} y={panelTop(2) - 4} />
+              <MultiLineLayer series={dmaSeries} top={panelTop(2)} height={panelHeight} width={currentPriceLabelX} center={center} keys={["ddd", "ama"]} classNames={["line-dma", "line-ama"]} includeZero />
+              <PanelTitle x={width - 12} y={panelTop(2) + 12} label="新DMA" />
+              <PanelBorder width={width} y={panelTop(3) - 4} />
+              <MultiLineLayer series={mtmSeries} top={panelTop(3)} height={panelHeight} width={currentPriceLabelX} center={center} keys={["mtm", "mamtm"]} classNames={["line-mtm", "line-mamtm"]} includeZero />
+              <PanelTitle x={width - 12} y={panelTop(3) + 12} label="MTM" />
+            </>
+          )}
+          <PanelBorder width={width} y={kdjTop - 4} />
+          {mobileRuntime
+            ? <KdjLayer series={kdjSeries} top={kdjTop} height={panelHeight} width={currentPriceLabelX} center={center} />
+            : <MultiLineLayer series={kdjSeries} top={kdjTop} height={panelHeight} width={currentPriceLabelX} center={center} keys={["k", "d", "j"]} classNames={["line-k", "line-d", "line-j"]} />}
+          <PanelTitle x={width - 12} y={kdjTop + 12} label="KDJ" />
+          {panelHeight > 40 && <PanelTitle x={width - 12} y={kdjTop + 32} label="9,3,3" />}
+          {selectedBar && selectedX !== null && selectedY !== null && (
+            <g className="kline-inspector" pointerEvents="none">
+              <line className="kline-inspector-line" x1={selectedX} x2={selectedX} y1={priceTop} y2={height - 8} />
+              <line className="kline-inspector-line" x1={plotInsetStart} x2={currentPriceLabelX} y1={selectedY} y2={selectedY} />
+              <circle className="kline-inspector-dot" cx={selectedX} cy={selectedY} r="4" />
+            </g>
+          )}
+        </svg>
+        {selectedBar && stats}
+      </div>
+      <div className="chart-labels">
+        <span>{startDate} – {endDate}</span>
+        <span>{periodLabel(period)} · {visibleBars.length}/{allBars.length}</span>
+      </div>
+      <div className="kline-readout">
+        {selectedBar ? <span>点击固定或取消 · 左右键逐条查看 · Esc 清除</span> : stats}
       </div>
     </section>
   );
@@ -651,7 +630,7 @@ function MacdLayer({
       {series.map((point, index) => {
         const barTop = y(Math.max(point.macd, 0));
         const barBottom = y(Math.min(point.macd, 0));
-        const histogramWidth = Math.max(2.8, Math.min(barWidth * 1.08, 8.4));
+        const histogramWidth = Math.max(1, Math.min(barWidth * 1.08, 8.4));
         return (
           <rect
             key={`${point.date}-${index}`}
@@ -865,10 +844,6 @@ function buildTicks(min: number, max: number, count: number): number[] {
   return Array.from({ length: count }, (_, index) => min + ((max - min) * index) / (count - 1)).reverse();
 }
 
-function formatWan(value: number): string {
-  if (!Number.isFinite(value)) return "--";
-  return `${formatNumber(value / 10_000)}万`;
-}
 
 function formatSignedPercent(value: number | null): string {
   if (value === null || !Number.isFinite(value)) return "--";

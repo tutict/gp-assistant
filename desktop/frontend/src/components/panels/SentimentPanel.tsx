@@ -8,7 +8,7 @@ import { normalizeStockCode, normalizeStockCodeForMarket } from "../../lib/forma
 import { buildLlmConfig, requireBacktestResult } from "../../lib/contracts";
 import { postJson } from "../../lib/tauri";
 import { useSentiment } from "../../hooks/useSentiment";
-import { useMediaQuery } from "../../hooks/useMediaQuery";
+import { useNewsMobile, useReadingScroll } from "./useNewsDesk";
 import { useMobileComposer } from "../../hooks/useMobileComposer";
 import {
   chartBounds,
@@ -57,6 +57,11 @@ interface ResearchHeaderTools {
   onOpenInbox: () => void;
 }
 const dimensionLabels = { messages: "消息情绪", price: "价格与成交量", industry: "行业情绪" };
+const timelineMetrics = {
+  sentiment_balance: "情绪净值", discussion_count: "讨论热度", close: "收盘价",
+  volume: "成交量", industry_return: "行业涨跌幅", industry_breadth: "行业上涨占比",
+};
+type TimelineMetric = keyof typeof timelineMetrics;
 const metricLabels: Record<string, string> = {
   fact_count: "事实事件数", verified_fact_count: "已核验事实数", discussion_count: "讨论数", positive_count: "正面数", negative_count: "负面数",
   positive_ratio: "正面占比", negative_ratio: "负面占比", sentiment_balance: "情绪净值", discussion_balance: "讨论情绪净值", sentiment_change_7d: "近 7 天情绪变化",
@@ -217,8 +222,9 @@ export function SentimentPanel(props: Props) {
         <button type="button" id="sentiment-tab-sources" role="tab" aria-selected={view === "sources"} aria-controls="sentiment-panel-sources" tabIndex={view === "sources" ? 0 : -1} onClick={() => openView("sources")}>消息</button>
         <button type="button" id="sentiment-tab-sentiment" role="tab" aria-selected={view === "sentiment"} aria-controls="sentiment-panel-analysis" tabIndex={view === "sentiment" ? 0 : -1} onClick={() => openView("sentiment")}>情绪</button>
       </div>
-      <form className="sentiment-toolbar" onSubmit={(event) => { event.preventDefault(); commitInput(input); }}>
+      <form className="sentiment-toolbar" role="search" aria-label={view === "sources" ? "切换消息股票" : "切换情绪股票"} onSubmit={(event) => { event.preventDefault(); commitInput(input); }}>
         <label className="visually-hidden" htmlFor="sentiment-stock">股票</label>
+        <span className="research-search-scope">切换股票</span>
         <StockCodeInput id="sentiment-stock" market={market} value={input} onChange={(value) => { setInput(value); setInputError(""); }} onCommit={commitInput} placeholder={market === "hk" ? "港股代码或名称" : "代码或名称"} inputAriaLabel="股票代码或名称" />
         <button className="sentiment-icon-action" type="submit" aria-label="查看股票消息" title="查看股票消息">
           <Search size={16} aria-hidden="true" />
@@ -251,7 +257,6 @@ export function SentimentPanel(props: Props) {
       {mountedViews.sources && <Suspense fallback={<p className="sentiment-empty">正在加载消息与资料…</p>}><NewsRagPanel market={market} llmSettings={props.llmSettings} onLlmSettingsChange={props.onLlmSettingsChange} watchlist={props.watchlist} code={code} onCodeChange={selectCode} onGoToScreen={props.onGoToScreen} embedded active={view === "sources"} onHeaderToolsChange={onHeaderToolsChange} /></Suspense>}
     </div>
     <div id="sentiment-panel-analysis" role="tabpanel" aria-labelledby="sentiment-tab-sentiment" className="sentiment-view sentiment-view-analysis" hidden={view !== "sentiment"}>
-      {view === "sentiment" && <p className="workspace-boundary">仅供研究，不构成投资建议。</p>}
       {mountedViews.sentiment && <StockWorkspace key={code} code={code} view={view} props={props} state={state} onSelect={selectCode} stockOpen={sentimentStockOpen} onStockOpenChange={setSentimentStockOpen} onConfigureModel={configureModel} />}
     </div>
   </section>;
@@ -261,16 +266,17 @@ function StockWorkspace({ code, view, props, state, onSelect, stockOpen, onStock
   const watchlist = props.watchlist || [];
   const stock = watchlist.find((item) => normalizeStockCode(item.code) === code);
   const llm = useMemo(() => buildLlmConfig(props.llmSettings), [props.llmSettings]);
-  const mobile = useMediaQuery("(max-width: 768px)");
+  const mobile = useNewsMobile();
   const [selectedDate, setSelectedDate] = useState<string | null>(null);
   const [evidenceId, setEvidenceId] = useState<string | null>(null);
   const [evidenceSource, setEvidenceSource] = useState<"analysis" | "timeline">("timeline");
   const [question, setQuestion] = useState("");
   const [followupOpen, setFollowupOpen] = useState(false);
   const [followupMounted, setFollowupMounted] = useState(false);
+  const mainRef = useReadingScroll(code, followupOpen || Boolean(evidenceId));
   const followupScrollRef = useRef<HTMLDivElement>(null);
   const followupPositionRef = useRef({ scroll: 0, start: 0, end: 0 });
-  const [chartMetric, setChartMetric] = useState<keyof SentimentTimelinePoint>("sentiment_balance");
+  const [chartMetric, setChartMetric] = useState<TimelineMetric>("sentiment_balance");
   const [showNewEvidence, setShowNewEvidence] = useState(false);
   const [expandedPools, setExpandedPools] = useState<Record<string, boolean>>({});
   const [parameterProposal, setParameterProposal] = useState<SentimentParameterProposal>();
@@ -317,7 +323,7 @@ function StockWorkspace({ code, view, props, state, onSelect, stockOpen, onStock
     requestAnimationFrame(() => {
       if (followupScrollRef.current) followupScrollRef.current.scrollTop = followupPositionRef.current.scroll;
       const input = composer.textareaRef.current;
-      input?.focus();
+      input?.focus({ preventScroll: true });
       input?.setSelectionRange(followupPositionRef.current.start, followupPositionRef.current.end);
     });
   };
@@ -439,7 +445,7 @@ function StockWorkspace({ code, view, props, state, onSelect, stockOpen, onStock
       <header className="sentiment-section-heading"><h3>自选股票情绪</h3><button type="button" className="btn" onClick={() => onStockOpenChange(false)} aria-label="关闭自选股票"><X size={18} /></button></header>
       {watchlistBody}
     </Sheet>
-    <div className="sentiment-main">
+    <div className="sentiment-main" ref={mainRef}>
       <div className="sentiment-stock-heading">
         <div className="sentiment-stock-identity">
           <h3>{timelineSnapshot?.stock_name || stock?.name || (code ? "个股研究" : "选择一只股票")} {code && <span>{code}</span>}</h3>
@@ -458,20 +464,7 @@ function StockWorkspace({ code, view, props, state, onSelect, stockOpen, onStock
       {busy && <div className="sentiment-progress" role="status"><span>{state.starting ? "正在创建分析任务…" : state.run?.stage}</span><progress max={100} value={state.run?.progress || 0} aria-label="分析进度" />{state.run?.status === "running" && <button type="button" className="btn" onClick={() => void state.cancel()}>取消分析</button>}</div>}
       {state.run?.status === "cancelled" && <p role="status" className="sentiment-notice">本次分析已取消，上次结果仍可查看。</p>}
       {state.loading && <p className="sentiment-empty" role="status">正在读取证据快照与分析历史…</p>}
-      {analysis ? <section className="sentiment-conclusion" aria-label="情绪结论">
-        <div className="sentiment-section-heading"><h3>{stageTitle} <strong>{analysis.stage}</strong></h3><div className="sentiment-conclusion-meta"><span>证据{analysis.sufficiency}</span><time>分析于 {sentimentTime(analysis.created_at)}</time></div></div>
-        <p className="sentiment-summary">{analysis.summary}</p>
-        <div className="sentiment-verdicts"><div><span>顶部风险</span><strong>{analysis.top_risk}</strong></div><div><span>底部候选</span><strong>{analysis.bottom_candidate}</strong></div><div><span>转折信号</span><strong>{analysis.turning_signal}</strong></div></div>
-        <p className="sentiment-meta">{viewingHistory ? "历史冻结证据" : showingNewEvidence ? "下方时间轴显示新证据，结论与追问仍用冻结证据" : "本次分析冻结证据"}</p>
-        {coverageDisclosure}
-        <details><summary>模型与规则</summary><p>{analysis.model} · 规则 {analysis.rule_version}</p><Refs ids={analysis.evidence_ids} onOpen={(id) => openEvidence(id, "analysis")} /></details>
-        <div className="sentiment-conclusion-actions"><button type="button" className="btn" onClick={() => { setEvidenceId(null); setFollowupMounted(true); setFollowupOpen(true); }}>追问本次分析</button>
-          {props.onAskAgent && <button type="button" className="btn" onClick={askAgent}>交给 Agent</button>}
-        </div>
-        <details className="sentiment-rationale"><summary>判断依据、反证与失效条件</summary><div className="sentiment-reasoning"><Notes title="支持证据" items={analysis.support} /><Notes title="反对证据" items={analysis.against} /><Notes title="失效条件" items={analysis.invalidation} /></div></details>
-      </section> : !state.loading && <p className="sentiment-empty-inline">{code ? "尚无分析，先核对证据再生成结论。" : "选择股票或输入代码开始研究。"}</p>}
-      {!analysis && coverageDisclosure}
-      {timelineSnapshot && <section className="sentiment-timeline">
+      {timelineSnapshot && <section className="sentiment-timeline" aria-label="情绪与市场趋势">
         <div className="sentiment-section-heading">
           <h3>30 天情绪与市场表现</h3>
           <div className="sentiment-chart-controls">
@@ -480,8 +473,8 @@ function StockWorkspace({ code, view, props, state, onSelect, stockOpen, onStock
               { label: "量价", metric: "close", keys: ["close", "volume"] },
               { label: "行业", metric: "industry_return", keys: ["industry_return", "industry_breadth"] },
             ] as const).map((group) => <button type="button" key={group.label} aria-pressed={(group.keys as readonly string[]).includes(chartMetric)} onClick={() => setChartMetric(group.metric)}>{group.label}</button>)}</div>
-            <details aria-label="图表指标"><summary>图表指标</summary><label>指标 <select value={chartMetric} onChange={(event) => setChartMetric(event.target.value as keyof SentimentTimelinePoint)}>
-              <option value="sentiment_balance">情绪净值</option><option value="discussion_count">讨论热度</option><option value="close">收盘价</option><option value="volume">成交量</option><option value="industry_return">行业涨跌幅</option><option value="industry_breadth">行业上涨占比</option>
+            <details aria-label="图表指标"><summary>图表指标</summary><label>指标 <select value={chartMetric} onChange={(event) => setChartMetric(event.target.value as TimelineMetric)}>
+              {Object.entries(timelineMetrics).map(([key, label]) => <option key={key} value={key}>{label}</option>)}
             </select></label></details>
           </div>
         </div>
@@ -489,6 +482,19 @@ function StockWorkspace({ code, view, props, state, onSelect, stockOpen, onStock
         <div className="sentiment-section-heading"><p>{selectedDate ? `${selectedDate} 的事件与讨论` : "选择日期后，只显示当天的证据；缺失值保留为空。日期按北京时间归类。"}</p>{selectedDate && <button className="btn" type="button" onClick={() => setSelectedDate(null)}>全部日期</button>}</div>
         <details><summary>查看逐日数据表</summary><div className="sentiment-table-scroll" tabIndex={0} role="region" aria-label="逐日数据"><table><thead><tr><th>日期</th><th>正面</th><th>负面</th><th>讨论</th><th>情绪净值</th><th>收盘价</th><th>成交量</th><th>行业涨跌幅</th><th>行业上涨占比</th></tr></thead><tbody>{timelineSnapshot.timeline.map((point) => <tr key={point.date} data-selected={point.date === selectedDate}><td><button type="button" onClick={() => setSelectedDate(point.date === selectedDate ? null : point.date)}>{point.date}</button></td>{(["positive", "negative", "discussion_count", "sentiment_balance", "close", "volume", "industry_return", "industry_breadth"] as const).map((key) => <td key={key}>{number(point[key])}</td>)}</tr>)}</tbody></table></div></details>
       </section>}
+      {analysis ? <section className="sentiment-conclusion" aria-label="情绪结论">
+        <div className="sentiment-section-heading"><h3>{stageTitle} <strong>{analysis.stage}</strong></h3><div className="sentiment-conclusion-meta"><span>证据{analysis.sufficiency}</span><time>分析于 {sentimentTime(analysis.created_at)}</time></div></div>
+        <p className="sentiment-summary">{analysis.summary}</p>
+        <div className="sentiment-verdicts"><div><span>顶部风险</span><strong>{analysis.top_risk}</strong></div><div><span>底部候选</span><strong>{analysis.bottom_candidate}</strong></div><div><span>转折信号</span><strong>{analysis.turning_signal}</strong></div></div>
+        <p className="sentiment-meta">{viewingHistory ? "历史冻结证据" : showingNewEvidence ? "上方时间轴显示新证据，结论与追问仍用冻结证据" : "本次分析冻结证据"}</p>
+        {coverageDisclosure}
+        <details><summary>模型与规则</summary><p>{analysis.model} · 规则 {analysis.rule_version}</p><Refs ids={analysis.evidence_ids} onOpen={(id) => openEvidence(id, "analysis")} /></details>
+        <div className="sentiment-conclusion-actions"><button type="button" className="btn" onClick={() => { setEvidenceId(null); setFollowupMounted(true); setFollowupOpen(true); }}>追问本次分析</button>
+          {props.onAskAgent && <button type="button" className="btn" onClick={askAgent}>交给 Agent</button>}
+        </div>
+        <details className="sentiment-rationale"><summary>判断依据、反证与失效条件</summary><div className="sentiment-reasoning"><Notes title="支持证据" items={analysis.support} /><Notes title="反对证据" items={analysis.against} /><Notes title="失效条件" items={analysis.invalidation} /></div></details>
+      </section> : !state.loading && <p className="sentiment-empty-inline">{code ? "尚无分析，先核对证据再生成结论。" : "选择股票或输入代码开始研究。"}</p>}
+      {!analysis && coverageDisclosure}
       {analysis && <details className="sentiment-key-evidence sentiment-detail-group" aria-label="关键证据">
         <summary>关键证据 · {keyEvidence.length} 条</summary>
         {keyEvidence.length ? keyEvidence.map((item) => <EvidenceRow key={item.id} item={item} onOpen={(id) => openEvidence(id, "analysis")} />) : <p>本次分析没有可展示的原始证据摘要。</p>}
@@ -525,6 +531,7 @@ function StockWorkspace({ code, view, props, state, onSelect, stockOpen, onStock
       {strategyError && <p className="evolution-error" role="alert">{strategyError}</p>}
       <SentimentStrategyPanel strategies={strategies} history={strategyHistory} onLoad={loadStrategy} onToggle={toggleStrategy} onHistory={showStrategyHistory} onRollback={rollbackStrategy} />
       </details>
+      {view === "sentiment" && <p className="workspace-boundary">仅供研究，不构成投资建议。</p>}
     </div>
     <Sheet open={view === "sentiment" && !stockOpen && (followupOpen || !!evidenceId)} onClose={() => evidenceId ? followupOpen ? returnToFollowup() : setEvidenceId(null) : setFollowupOpen(false)} label={evidenceId ? "情绪证据详情" : "围绕本次分析追问"} className="research-surface-sheet sentiment-detail-sheet" backdropClassName="research-surface-backdrop">
       <div ref={followupScrollRef} className="sentiment-followup-scroll" hidden={!!evidenceId} onScroll={(event) => { followupPositionRef.current.scroll = event.currentTarget.scrollTop; }}>
@@ -547,7 +554,8 @@ function StockWorkspace({ code, view, props, state, onSelect, stockOpen, onStock
       </div>
       {evidenceId && <>
         {followupOpen && <button type="button" className="btn" onClick={returnToFollowup}>返回追问</button>}
-        <EvidenceDetail id={evidenceId} snapshot={evidenceSnapshot} onClose={() => followupOpen ? returnToFollowup() : setEvidenceId(null)} />
+        <EvidenceDetail id={evidenceId} snapshot={evidenceSnapshot} fromFollowup={followupOpen}
+          onClose={() => followupOpen ? returnToFollowup() : setEvidenceId(null)} />
       </>}
     </Sheet>
   </div>;
@@ -588,7 +596,7 @@ function EvidenceRow({ item, onOpen }: { item: SentimentEvidence; onOpen: (id: s
   return <button type="button" className="sentiment-evidence-row" data-evidence-id={item.id} onClick={() => onOpen(item.id)}><span className="sentiment-evidence-id">{referenceLabel(item.id)}</span><span><strong>{item.title}</strong><span className="sentiment-evidence-excerpt">{item.excerpt}</span><span>{item.source_name} · {sourceHostLabel(item.source_verified)} · {item.coverage === "full_text" ? "全文" : "摘要"}{notes.length ? ` · ${notes.join(" · ")}` : ""}</span></span><time>{sentimentCivilDate(item.published_at) || "发布时间未知"}</time></button>;
 }
 
-function Timeline({ points, metric, selectedDate, onSelect, mobile }: { points: SentimentTimelinePoint[]; metric: keyof SentimentTimelinePoint; selectedDate: string | null; onSelect: (date: string | null) => void; mobile: boolean }) {
+function Timeline({ points, metric, selectedDate, onSelect, mobile }: { points: SentimentTimelinePoint[]; metric: TimelineMetric; selectedDate: string | null; onSelect: (date: string | null) => void; mobile: boolean }) {
   const values = points.map((point) => point[metric]).filter((value): value is number => typeof value === "number" && Number.isFinite(value));
   const bounds = chartBounds(values, metricIncludesZero(metric));
   const showZero = bounds.min < 0 && bounds.max > 0;
@@ -609,37 +617,63 @@ function Timeline({ points, metric, selectedDate, onSelect, mobile }: { points: 
     } else segment += `${segment ? " " : ""}${item.x},${item.y}`;
   }
   if (segment) segments.push(segment);
+  const selectedIndex = coords.findIndex(item => item.point.date === selectedDate);
+  const current = selectedIndex >= 0 ? coords[selectedIndex]
+    : coords.reduce((latest, item) => item.point.date > latest.point.date ? item : latest);
+  const readout = <div className="sentiment-trend-readout" aria-live="polite">
+    <span>{timelineMetrics[metric]}</span>
+    <strong>{number(current.value)}</strong>
+    <time>{current.point.date}</time>
+  </div>;
   const chart = <div className="sentiment-line-plot">
     <svg className={mobile ? "sentiment-spark" : "sentiment-line-svg"} viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">
       {showZero && <line className="sentiment-line-zero" x1="0" x2="100" y1={100 - chartMarkBottom(0, bounds)} y2={100 - chartMarkBottom(0, bounds)} />}
       {segments.map((pointsText) => <polyline key={pointsText} points={pointsText} />)}
     </svg>
-    {coords.map((item) => item.y == null ? null : <span key={item.point.date} className="sentiment-line-dot" data-negative={Number(item.value) < 0} style={{ left: `${item.x}%`, top: `${item.y}%` }} />)}
-    {!mobile && <div className="sentiment-line-hits">{coords.map((item) => <button type="button" key={item.point.date} className="sentiment-line-hit" style={{ left: `${item.x}%` }} data-bottom={item.value == null ? undefined : `${chartMarkBottom(item.value, bounds)}%`} aria-pressed={selectedDate === item.point.date} aria-label={`${item.point.date} ${number(item.value)}`} title={`${item.point.date}：${number(item.value)}`} onClick={() => onSelect(selectedDate === item.point.date ? null : item.point.date)} />)}</div>}
+    {coords.map((item) => item.y == null ? null : <span key={item.point.date} className="sentiment-line-dot" data-negative={Number(item.value) < 0} data-current={item === current} style={{ left: `${item.x}%`, top: `${item.y}%` }} />)}
+    {!mobile && <div className="sentiment-line-hits">{coords.map((item, index) => <button type="button" key={item.point.date}
+      className="sentiment-line-hit" style={{ left: `${item.x}%`, width: `${100 / coords.length}%` }}
+      data-bottom={item.value == null ? undefined : `${chartMarkBottom(item.value, bounds)}%`}
+      tabIndex={item === current ? 0 : -1} aria-pressed={selectedDate === item.point.date}
+      aria-label={`${item.point.date} ${number(item.value)}`} title={`${item.point.date}：${number(item.value)}`}
+      onClick={() => onSelect(selectedDate === item.point.date ? null : item.point.date)}
+      onKeyDown={event => {
+        if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+        if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
+        event.preventDefault();
+        const next = event.key === "Home" ? 0 : event.key === "End" ? coords.length - 1
+          : index + (event.key === "ArrowLeft" ? -1 : 1);
+        if (!coords[next]) return;
+        onSelect(coords[next].point.date);
+        const target = event.currentTarget.parentElement?.children[next] as HTMLButtonElement | undefined;
+        target?.focus({ preventScroll: true });
+      }} />)}</div>}
   </div>;
   if (mobile) {
     const dates = points.map((point) => point.date);
-    const index = selectedDate ? Math.max(0, dates.indexOf(selectedDate)) : -1;
-    const focused = index >= 0 ? coords[index] : null;
+    const index = selectedIndex;
     return <div className="sentiment-scrubber-chart">
+      {readout}
       {chart}
       <div className="sentiment-scrubber">
         <button type="button" className="btn" onClick={() => onSelect(dates[Math.max(0, (index < 0 ? dates.length - 1 : index) - 1)])} disabled={dates.length < 2 || index === 0}>上一日</button>
-        <strong>{focused ? `${focused.point.date} · ${number(focused.value)}` : "全部日期"}</strong>
+        <strong>{index >= 0 ? current.point.date : "全部日期"}</strong>
         <button type="button" className="btn" onClick={() => onSelect(dates[Math.min(dates.length - 1, index < 0 ? dates.length - 1 : index + 1)])} disabled={dates.length < 2 || index === dates.length - 1}>下一日</button>
         {selectedDate && <button type="button" className="btn" onClick={() => onSelect(null)}>全部日期</button>}
       </div>
     </div>;
   }
   return <div className="sentiment-line-chart" role="group" aria-label="逐日指标，点击日期筛选证据">
+    {readout}
     {chart}
     <div className="sentiment-line-axis"><span>{coords[0]?.point.date.slice(5)}</span><span>{selectedDate ? selectedDate.slice(5) : coords[Math.floor(coords.length / 2)]?.point.date.slice(5)}</span><span>{coords[coords.length - 1]?.point.date.slice(5)}</span></div>
   </div>;
 }
 
-function EvidenceDetail({ id, snapshot, onClose }: { id: string; snapshot: SentimentSnapshot | null; onClose: () => void }) {
+function EvidenceDetail({ id, snapshot, fromFollowup, onClose }: { id: string; snapshot: SentimentSnapshot | null; fromFollowup: boolean; onClose: () => void }) {
   const closeRef = useRef<HTMLButtonElement>(null);
-  useEffect(() => { closeRef.current?.focus(); }, [id]);
+  // Sheet handles initial focus. Only a drill-in within an already open sheet needs it here.
+  useEffect(() => { if (fromFollowup) closeRef.current?.focus(); }, [id, fromFollowup]);
   const evidence = snapshot?.evidence.find((item) => item.id === id);
   const metricSnapshot = snapshot;
   const metric = id === "M1" || id === "M2" || id === "M3";

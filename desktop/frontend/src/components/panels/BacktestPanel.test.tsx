@@ -91,6 +91,7 @@ describe("BacktestResultView volatility diagnostics", () => {
     }} />);
     expect(html).toContain("合成样例");
     expect(html).toContain("不提供真实收益证据");
+    expect(html.indexOf("不提供真实收益证据")).toBeLessThan(html.indexOf("总收益"));
     const details = html.match(/<details class="compact-context"[^>]*>[\s\S]*?<\/details>/)?.[0];
     expect(details).toContain("数据与口径");
     expect(details).toContain("sample-data");
@@ -169,6 +170,22 @@ describe("BacktestResultView volatility diagnostics", () => {
     expect(html).toContain("候选快照没有符合条件的标的");
   });
 
+  it("shows the returned gate status before the curve and keeps its checks in validation", () => {
+    const html = renderToStaticMarkup(<BacktestResultView result={{
+      ...result,
+      equity_curve: [{ date: "2026-07-14", equity: 1 }, { date: "2026-07-15", equity: 1.1 }],
+      adaptive_release_gate: {
+        passed: true,
+        checks: [{ key: "cached_run_millis", passed: true, actual: 80, requirement: "缓存运行耗时上限" }],
+      },
+    }} />);
+    expect(html).toContain("自适应波段发布门槛已全部通过。");
+    expect(html.indexOf("发布门槛已全部通过")).toBeLessThan(html.indexOf("backtest-primary-chart"));
+    expect(html).toContain("缓存运行耗时上限");
+    expect(html).not.toContain("候选池基准");
+    expect(html).not.toContain("本次回测没有发布门槛或逐折验证数据。");
+  });
+
   it("does not render an empty chart frame for a single equity point", () => {
     const html = renderToStaticMarkup(
       <BacktestResultView
@@ -214,6 +231,8 @@ describe("BacktestResultView volatility diagnostics", () => {
     expect(html).toContain("自适应波段");
     expect(html).toContain("同样本旧 balanced 年化");
     expect(html).toContain("暂不切换默认");
+    expect(html).toContain("验证门槛尚未全部通过，请查看验证明细。");
+    expect(html.indexOf("验证门槛尚未全部通过")).toBeLessThan(html.indexOf("总收益"));
     expect(html).toContain("缓存运行耗时");
     expect(html).toContain("待采集");
     expect(html).toContain('class="backtest-gate-status passed"');
@@ -231,7 +250,6 @@ describe("BacktestPanel completed result presentation", () => {
   let renderer: ReactTestRenderer | undefined;
   let mobile: boolean;
   let reducedMotion: boolean;
-  let mediaListeners: Map<string, () => void>;
   let resultHeading: { focus: ReturnType<typeof vi.fn>; scrollIntoView: ReturnType<typeof vi.fn> };
 
   beforeEach(() => {
@@ -239,17 +257,12 @@ describe("BacktestPanel completed result presentation", () => {
     workspace = workspaceTestHarness(undefined, { "backtest.start": "2025-01-01", "backtest.end": "2026-07-15" });
     mobile = true;
     reducedMotion = false;
-    mediaListeners = new Map();
     resultHeading = { focus: vi.fn(), scrollIntoView: vi.fn() };
     vi.stubGlobal("document", { visibilityState: "visible" });
     vi.stubGlobal("window", {
       location: { href: "http://localhost/" },
       matchMedia: (query: string) => ({
         matches: query === "(max-width: 768px)" ? mobile : reducedMotion,
-        addEventListener: (_event: string, listener: () => void) => mediaListeners.set(query, listener),
-        removeEventListener: (_event: string, listener: () => void) => {
-          if (mediaListeners.get(query) === listener) mediaListeners.delete(query);
-        },
       }),
     });
     getJsonMock.mockResolvedValue({});
@@ -317,19 +330,53 @@ describe("BacktestPanel completed result presentation", () => {
     expect(resultHeading.focus).toHaveBeenCalledTimes(1);
   });
 
-  it("retains desktop parameter groups and honors reduced motion when focusing a completed result", async () => {
+  it("collapses the desktop editor on success and preserves the chosen state across resizing", async () => {
     mobile = false;
     reducedMotion = true;
     postJsonMock.mockResolvedValue(result);
     await startPanel();
+    expect(groups().props.hidden).toBe(false);
     await runBacktest();
-    expect(groups().props.hidden).toBe(false);
-    expect(renderer!.root.findAllByProps({ className: "backtest-parameter-toggle" })).toHaveLength(0);
-    expect(resultHeading.scrollIntoView).toHaveBeenCalledWith({ block: "start", behavior: "auto" });
-    await act(async () => { mobile = true; mediaListeners.get("(max-width: 768px)")?.(); });
     expect(groups().props.hidden).toBe(true);
-    await act(async () => { mobile = false; mediaListeners.get("(max-width: 768px)")?.(); });
+    const toolbar = renderer!.root.findByProps({ className: "backtest-context" });
+    const toggle = toolbar.findByProps({ className: "backtest-parameter-toggle" });
+    expect(toolbar.findByProps({ className: "backtest-result-heading" })).toBeTruthy();
+    expect(toggle.props["aria-expanded"]).toBe(false);
+    expect(toggle.props["aria-controls"]).toBe(groups().props.id);
+    expect(resultHeading.scrollIntoView).toHaveBeenCalledWith({ block: "start", behavior: "auto" });
+    expect(text().match(/仅供研究，不构成投资建议。/g)).toHaveLength(1);
+    await act(async () => { mobile = true; renderer!.update(panel()); });
+    expect(groups().props.hidden).toBe(true);
+    await act(async () => toggle.props.onClick());
+    await act(async () => { mobile = false; renderer!.update(panel()); });
     expect(groups().props.hidden).toBe(false);
+    expect(toggle.props["aria-expanded"]).toBe(true);
+    expect(resultHeading.focus).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps a collapsed draft distinct from the last submitted conditions until rerun", async () => {
+    mobile = false;
+    postJsonMock.mockResolvedValue(result);
+    await startPanel();
+    await runBacktest();
+    const toggle = renderer!.root.findByProps({ className: "backtest-parameter-toggle" });
+    const snapshot = () => text(renderer!.root.findByProps({ className: "backtest-completed-summary" }));
+    await act(async () => toggle.props.onClick());
+    await edit("btIndustry", "传媒");
+    expect(text(renderer!.root.findByProps({ className: "backtest-context-head" }))).toContain("传媒 / 创业板");
+    await act(async () => toggle.props.onClick());
+    expect(groups().props.hidden).toBe(true);
+    expect(snapshot()).toContain("已完成回测条件");
+    expect(snapshot()).toContain("电池 / 创业板");
+    expect(snapshot()).not.toContain("传媒");
+    expect(text()).toContain("参数已修改，结果待更新");
+    expect(runButton().props["aria-label"]).toBe("重新回测");
+    expect(postJsonMock).toHaveBeenCalledTimes(1);
+    await runBacktest();
+    expect(postJsonMock.mock.calls[1][1].criteria.industry).toBe("传媒");
+    expect(snapshot()).toContain("传媒 / 创业板");
+    expect(text()).not.toContain("参数已修改，结果待更新");
+    expect(groups().props.hidden).toBe(true);
   });
 
   it("keeps the completed scope, dates, mode and cost through edits, recomputation and failure", async () => {
@@ -365,6 +412,7 @@ describe("BacktestPanel completed result presentation", () => {
     expect(summary()).toBe(completedSummary);
     expect(renderer!.root.findAllByProps({ className: "panel-feedback panel-feedback-error panel-feedback-compact" })).toHaveLength(1);
     expect(text()).toContain("历史快照缺失");
+    expect(groups().props.hidden).toBe(false);
     expect(runButton().props.disabled).toBe(false);
     expect(resultHeading.focus).toHaveBeenCalledTimes(1);
 

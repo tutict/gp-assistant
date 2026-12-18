@@ -361,16 +361,74 @@ describe("NewsRagPanel", () => {
     getJson.mockImplementation(async (path: string) => path.endsWith("/threads") ? { items: [{ id: "thread", stock_code: "600000.SH", title: "研究" }] } : { items: [] });
     postJson.mockResolvedValue({ answers: [{ id: "a", question: "问题", answer: "回答[C1]", citations: [citation] }] });
     let renderer!: ReactTestRenderer;
-    await act(async () => { renderer = create(<NewsRagPanel initialCode="600000.SH" />); });
+    const surface = { scrollTop: 0 };
+    const composer = { selectionStart: 1, selectionEnd: 3, setSelectionRange: vi.fn() };
+    const origin = { focus: vi.fn() };
+    await act(async () => {
+      renderer = create(<NewsRagPanel initialCode="600000.SH" />, {
+        createNodeMock(node) {
+          if (node.type === "textarea") return composer;
+          if ((node.props as { className?: string }).className === "research-question-surface") return surface;
+          return null;
+        },
+      });
+    });
     await act(async () => renderer.root.findByProps({ "aria-label": "打开研究问答" }).props.onClick());
     const input = renderer.root.findByType("textarea");
     await act(async () => input.props.onChange({ target: { value: "证据前草稿" } }));
+    surface.scrollTop = 224;
+    Object.assign(document, { activeElement: origin });
     await act(async () => renderer.root.findByProps({ className: "research-inline-citation" }).props.onClick());
     expect(renderer.root.findByProps({ className: "research-question-surface" }).props.hidden).toBe(true);
     expect(renderer.root.findByType("textarea")).toBe(input);
+    surface.scrollTop = 0;
     await act(async () => renderer.root.findByProps({ "aria-label": "返回研究问答" }).props.onClick());
     expect(renderer.root.findByProps({ className: "research-question-surface" }).props.hidden).toBe(false);
     expect(renderer.root.findByType("textarea").props.value).toBe("证据前草稿");
+    expect(surface.scrollTop).toBe(224);
+    expect(composer.setSelectionRange).toHaveBeenLastCalledWith(1, 3);
+    expect(origin.focus).toHaveBeenCalledWith({ preventScroll: true });
+    await act(async () => renderer.unmount());
+  });
+
+  it("navigates dates without marking news read, and restores the mobile reader after evidence and collapse", async () => {
+    Object.assign(window, { matchMedia: (query: string) => ({
+      matches: query === "(max-width: 768px)", addEventListener: vi.fn(), removeEventListener: vi.fn(),
+    }) });
+    const citation = { citation_id: "C1", title: "公告证据", excerpt: "摘录", source_tier: "filing", source_name: "公告" };
+    const older = { ...message, id: "older", sentiment: "negative", title: "上一日公告", published_at: "2026-07-20T04:00:00Z", citations: [citation] };
+    getJson.mockImplementation(async (path: string) => path.includes("/messages") ? { items: [older, message] } : { items: [] });
+    const stream = { scrollTop: 256 };
+    const olderButton = { focus: vi.fn(), scrollIntoView: vi.fn() };
+    const newestButton = { focus: vi.fn() };
+    let renderer!: ReactTestRenderer;
+    await act(async () => {
+      renderer = create(<NewsRagPanel initialCode="600000.SH" />, {
+        createNodeMock(node) {
+          const props = node.props as { className?: string };
+          if (props.className === "research-stream-body") return stream;
+          if (props.className?.startsWith("research-event ")) return props.className.includes("negative") ? olderButton : newestButton;
+          return null;
+        },
+      });
+    });
+    const [newestRow, olderRow] = renderer.root.findAll(node => node.type === "button" && String(node.props.className).startsWith("research-event "));
+    const preventDefault = vi.fn();
+    await act(async () => newestRow.props.onKeyDown({ key: "ArrowDown", preventDefault }));
+    expect(olderButton.focus).toHaveBeenCalledOnce();
+    expect(postJson).not.toHaveBeenCalledWith("/api/research/mark-read", expect.anything());
+    await act(async () => olderRow.props.onClick());
+    expect(olderButton.scrollIntoView).toHaveBeenCalledWith(expect.objectContaining({ block: "start", container: "nearest" }));
+    stream.scrollTop = 480;
+    await act(async () => renderer.root.findByProps({ className: "research-event-citation-links" }).findByType("button").props.onClick());
+    stream.scrollTop = 0;
+    await act(async () => renderer.root.findByProps({ "aria-label": "返回消息" }).props.onClick());
+    expect(stream.scrollTop).toBe(480);
+    expect(olderRow.props["aria-expanded"]).toBe(true);
+    await act(async () => renderer.root.findByProps({ className: "research-ghost-button research-event-back" }).props.onClick());
+    expect(olderRow.props["aria-expanded"]).toBe(false);
+    expect(stream.scrollTop).toBe(256);
+    expect(olderButton.focus).toHaveBeenCalledWith({ preventScroll: true });
     await act(async () => renderer.unmount());
   });
 

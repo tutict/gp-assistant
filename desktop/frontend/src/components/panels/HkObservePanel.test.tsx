@@ -85,6 +85,21 @@ describe("HkObservePanel stability", () => {
     await act(async () => renderer.unmount());
   });
 
+  it.each([false, true])("places HK trading data after the chart and preserves detail defaults for mobile=%s", async (mobileRuntime) => {
+    getJsonMock.mockResolvedValue(staleResult);
+    let renderer!: ReactTestRenderer;
+    await act(async () => {
+      renderer = create(<HkObservePanel code="00700.HK" watchlist={[]} onWatchlistChange={vi.fn()} mobileRuntime={mobileRuntime} />);
+    });
+    const desk = renderer.root.findByProps({ className: "observe-chart-desk" });
+    const facts = desk.findByProps({ "aria-label": "行情参考" });
+    expect(desk.findAllByType("section")[0].findByProps({ className: "trend-charts-test-double" })).toBeTruthy();
+    expect(facts.findAllByProps({ "aria-label": "港股交易信息" })).toHaveLength(1);
+    expect(textContent(renderer.root.findByProps({ className: "observe-overview-data-summary" }))).toContain("行情时间 数据时间未知");
+    expect(renderer.root.findByProps({ className: "observe-detail-disclosure" }).props.open).toBe(!mobileRuntime);
+    await act(async () => renderer.unmount());
+  });
+
   it("keeps financial conflicts and staleness outside the source details", async () => {
     getJsonMock.mockResolvedValue({ ...staleResult, notes: [], financial_stale: true,
       financial: { code: "00700", currency: "HKD", raw_report_period: "2026Q2", normalized_period: "2026Q2",

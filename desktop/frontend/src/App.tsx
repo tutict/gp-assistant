@@ -397,6 +397,7 @@ export default function App({ onMounted }: AppProps) {
             <div className="persistent-panel" hidden={view !== "screen"}>
               {market === "hk" ? <div className="hk-market-workspace">
                 <WorkspaceErrorBoundary label="港股选股"><ScreenPanel
+                  active={view === "screen"}
                   market="hk" criteria={criteria} onCriteriaChange={setCriteria}
                   watchlist={visibleWatchlist} onWatchlistChange={setWatchlist}
                   onObserveStock={observeStock} onNewsStock={openNewsForStock}
@@ -404,6 +405,7 @@ export default function App({ onMounted }: AppProps) {
                   onMarketDataChanged={refreshMarketStatus}
                 /></WorkspaceErrorBoundary>
               </div> : <WorkspaceErrorBoundary label="选股"><ScreenPanel
+                active={view === "screen"}
                 criteria={criteria} onCriteriaChange={setCriteria} watchlist={visibleWatchlist} onWatchlistChange={setWatchlist}
                 onObserveStock={observeStock} onNewsStock={openNewsForStock} onRunBacktest={runCurrentCriteriaBacktest} mobileRuntime={mobileRuntime} marketStatus={marketStatus}
               /></WorkspaceErrorBoundary>}
@@ -480,6 +482,7 @@ export default function App({ onMounted }: AppProps) {
         </div>
 
         {market === "hk" && view !== "agent" && view !== "news" && <WorkspaceErrorBoundary label="港股自选"><WatchlistPanel
+          compact={view === "screen"}
           items={visibleWatchlist}
           onChange={(items) => setWatchlist([...items, ...watchlist.filter((item) => !visibleWatchlist.some((visible) => visible.code === item.code))])}
           onObserve={observeStock}
@@ -488,6 +491,7 @@ export default function App({ onMounted }: AppProps) {
         /></WorkspaceErrorBoundary>}
         {market === "cn" && view !== "agent" && view !== "news" && (
           <WorkspaceErrorBoundary label="自选股"><WatchlistPanel
+            compact={view === "screen"}
             items={visibleWatchlist}
             onChange={setWatchlist}
             onObserve={observeStock}

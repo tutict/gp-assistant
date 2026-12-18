@@ -1,0 +1,200 @@
+/* The research switcher and sheets use the same control sizes in both tabs. */
+:is(.sentiment-panel, .research-workspace, .research-surface-sheet) {
+  --desk-target: clamp(36px, var(--control-height), 40px);
+  --desk-primary: var(--desk-target);
+}
+
+:is(.sentiment-panel, .research-workspace, .research-surface-sheet)
+  :is(.sentiment-tabs button, .sentiment-icon-action, .sentiment-toolbar input,
+    .sentiment-chart-modes button, .sentiment-refs button, .sentiment-main select,
+    .sentiment-main summary, .sentiment-table-scroll button, .btn, .research-ghost-button,
+    .research-event-detail a, .research-event-citation-links button, .research-inline-citation,
+    .research-evidence-card a, .research-retrieval-details summary, .research-citation-chips button,
+    .research-more-menu button, .research-thread-main) {
+  min-height: var(--desk-target);
+}
+
+:is(.sentiment-panel, .research-workspace) .sentiment-toolbar .stock-code-input input {
+  min-width: 0;
+  height: var(--desk-primary);
+  min-height: var(--desk-primary);
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--text);
+  font-size: var(--fs-body);
+  box-shadow: none;
+}
+
+.sentiment-toolbar > .sentiment-icon-action,
+.research-surface-sheet :is(.research-icon-button, .research-thread-delete, .research-citation-history button) {
+  min-width: var(--desk-target);
+  min-height: var(--desk-target);
+  height: var(--desk-target);
+}
+
+.research-workspace .panel-feedback .research-ghost-button { min-height: var(--touch-primary); }
+.research-surface-sheet .research-thread-delete.confirm { min-width: max-content; }
+.research-workspace .research-empty-actions button,
+.sentiment-panel .sentiment-stock-actions .sentiment-analyze,
+.sentiment-detail-sheet .sentiment-followup-form button {
+  min-height: var(--desk-primary);
+}
+
+.research-question-surface .research-composer-send {
+  width: var(--desk-primary);
+  min-width: var(--desk-primary);
+  height: var(--desk-primary);
+  min-height: var(--desk-primary);
+}
+
+:is(.sentiment-panel, .research-workspace) :is(.research-event, .research-brief-summary, summary):focus-visible {
+  outline: 2px solid var(--accent-text);
+  outline-offset: -2px;
+}
+
+/* Keep this breakpoint paired with useNewsMobile, including short landscape phones. */
+@media (max-width: 768px), (orientation: landscape) and (max-height: 560px) and (max-width: 980px) {
+  :is(.sentiment-panel, .research-workspace, .research-surface-sheet) {
+    --desk-target: var(--touch-secondary);
+    --desk-primary: var(--touch-primary);
+  }
+
+  .sentiment-panel > .sentiment-header {
+    padding: var(--space-2) var(--space-3);
+    gap: var(--space-2);
+  }
+  .sentiment-panel > .sentiment-header .sentiment-header-actions { gap: var(--space-1); }
+  .sentiment-header-actions .research-mobile-stock-button,
+  .research-topbar .research-mobile-stock-button {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--space-1);
+  }
+  .sentiment-panel .sentiment-header-actions .sentiment-icon-action {
+    min-width: var(--touch-secondary);
+    height: var(--touch-secondary);
+    gap: var(--space-1);
+    padding-inline: var(--space-2);
+  }
+  .sentiment-header .sentiment-tabs button { min-width: var(--touch-secondary); min-height: var(--touch-primary); padding-inline: var(--space-2); }
+  .research-more-menu { max-height: min(60dvh, 240px); overflow-y: auto; }
+  .research-workspace .research-columns,
+  .research-workspace .research-columns:has(.research-evidence.has-selection) {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: minmax(0, 1fr);
+  }
+  .research-workspace .research-stream-body,
+  .sentiment-view-analysis .sentiment-main {
+    padding: var(--space-3);
+    scrollbar-gutter: auto;
+  }
+  .research-reading-heading { gap: var(--space-2); align-items: flex-start; }
+  .research-reading-identity { flex: 1 1 0; }
+  .research-reading-heading .research-ghost-button { flex: none; gap: var(--space-1); }
+  .research-workspace .research-brief-summary { min-height: var(--touch-secondary); }
+  .research-workspace .research-event {
+    padding-block: var(--space-3);
+    padding-inline: 0;
+    scroll-margin-block-start: var(--space-8);
+  }
+  .research-workspace .research-event-detail { padding: 0 var(--space-2) var(--space-3) var(--space-4); }
+  .research-workspace .research-event-meta { gap: var(--space-1) var(--space-2); }
+  .research-event-meta time { white-space: normal; }
+  .research-workspace .research-empty { min-height: 0; max-height: none; padding-block: var(--space-6); }
+  .research-workspace .research-event-shell.selected { margin-inline: 0; }
+  .research-workspace .research-event-back { min-height: var(--touch-secondary); }
+
+  .sentiment-view-analysis .sentiment-layout { display: block; }
+  .sentiment-main .sentiment-evidence-row { grid-template-columns: 36px minmax(0, 1fr); gap: var(--space-2); }
+  .sentiment-main .sentiment-evidence-row time { grid-column: 2; }
+  .sentiment-main .sentiment-scrubber {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    margin-top: 0;
+  }
+  .sentiment-main .sentiment-scrubber strong { min-width: 0; text-align: center; }
+  .sentiment-main .sentiment-scrubber .btn { padding-inline: var(--space-2); }
+  .sentiment-main .sentiment-scrubber button:nth-of-type(3) { grid-column: 1 / -1; }
+  .sentiment-main .sentiment-chart-controls { gap: var(--space-2); }
+  .sentiment-main .sentiment-chart-modes button { min-width: var(--touch-secondary); min-height: var(--touch-primary); padding-inline: var(--space-2); }
+  .sentiment-panel :is(.sentiment-refs button, .sentiment-stock-actions button, .sentiment-watchlist-items button),
+  .research-surface-sheet :is(.research-inline-citation, .research-citation-chips button, .research-thread-main) {
+    min-width: var(--touch-secondary);
+    min-height: var(--touch-secondary);
+  }
+  .research-surface-sheet, .sentiment-watchlist-sheet {
+    width: 100%;
+    max-width: 100%;
+    height: 100dvh;
+    max-height: none;
+    padding: calc(var(--space-2) + var(--safe-top)) calc(var(--space-3) + var(--safe-right))
+      calc(var(--space-3) + var(--safe-bottom)) calc(var(--space-3) + var(--safe-left));
+    overflow: auto;
+    overscroll-behavior: contain;
+    background: var(--surface);
+    border-radius: 0;
+  }
+  .research-surface-sheet .research-inbox.mobile-open {
+    position: static;
+    padding: 0;
+    border: 0;
+    box-shadow: none;
+    transform: none;
+  }
+  .research-surface-sheet .research-inbox .research-mobile-close { display: inline-grid; }
+  .research-surface-sheet .research-thread-delete { opacity: 1; }
+  .research-question-surface .research-composer-label { display: none; }
+  .research-question-surface .research-composer textarea,
+  .sentiment-detail-sheet .sentiment-followup-form textarea {
+    min-height: var(--touch-primary);
+    max-height: 80px;
+    resize: none;
+  }
+}
+
+@media (max-width: 768px) {
+  .sentiment-panel > .sentiment-header {
+    grid-template-columns: auto minmax(0, 1fr);
+    grid-template-areas: "tabs actions" "search search";
+  }
+  .sentiment-header .sentiment-tabs { grid-area: tabs; }
+  .sentiment-panel > .sentiment-header .sentiment-header-actions { grid-area: actions; }
+  .sentiment-header .sentiment-toolbar { grid-area: search; }
+}
+
+@media (max-width: 480px) {
+  .sentiment-header-actions :is(.research-mobile-stock-button, .research-more-trigger) > span { display: none; }
+  .research-workspace .research-brief-summary {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: var(--space-1) var(--space-2);
+  }
+  .research-brief-summary > strong { grid-area: 1 / 1; }
+  .research-brief-summary > span { grid-area: 2 / 1 / auto / -1; }
+  .research-brief-chevron { grid-area: 1 / 2; }
+}
+
+@media (max-width: 360px) {
+  .sentiment-header-actions > .sentiment-icon-action > span { display: none; }
+  .sentiment-panel > .sentiment-header { padding-inline: var(--space-1); gap: var(--space-1); }
+}
+
+@media (orientation: landscape) and (max-height: 560px) and (max-width: 980px) {
+  .sentiment-panel.is-sources, .sentiment-panel.is-sentiment { height: calc(100dvh - var(--header-height) - var(--space-4)); }
+  .sentiment-panel > .sentiment-header {
+    grid-template-areas: "tabs search actions";
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    padding-block: var(--space-1);
+  }
+  .sentiment-header-actions .sentiment-icon-action > span,
+  .sentiment-toolbar .research-search-scope { display: none; }
+  .sentiment-header .sentiment-toolbar { grid-template-columns: minmax(0, 1fr) auto; }
+  .sentiment-view-analysis .sentiment-stock-heading { display: flex; align-items: center; }
+}
+
+:root:is([data-composer-keyboard="open"], [data-native-keyboard="open"]) .research-surface-sheet {
+  height: var(--keyboard-viewport-height);
+  max-height: var(--keyboard-viewport-height);
+}

@@ -10,9 +10,9 @@ function lastRule(selector: string) {
   return rules.map((rule) => rule[1]).join("\n");
 }
 describe("desktop research reading contract", () => {
-  it("keeps a 200px stock rail and the reading column when evidence opens", () => {
-    expect(lastRule(".research-workspace .research-columns")).toContain("grid-template-columns: 200px minmax(0, 1fr)");
-    expect(lastRule(".research-workspace .research-columns:has(.research-evidence.has-selection)")).toContain("grid-template-columns: 200px minmax(0, 1fr)");
+  it("keeps a 184px stock rail and the reading column when evidence opens", () => {
+    expect(lastRule(".research-workspace .research-columns")).toContain("grid-template-columns: 184px minmax(0, 1fr)");
+    expect(lastRule(".research-workspace .research-columns:has(.research-evidence.has-selection)")).toContain("grid-template-columns: 184px minmax(0, 1fr)");
   });
   it("limits and centers the reading region at 960px", () => {
     expect(lastRule(".research-workspace .research-stream-body")).toContain("max-width: 960px");

@@ -1,4 +1,5 @@
 import { createRequire } from "node:module";
+import assert from "node:assert/strict";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -21,8 +22,81 @@ for (const width of [390, 1440]) for (const theme of ["dark", "light"]) for (con
   configurations.push({width, height: width===390 ? 844 : 900, theme, density, fontScale:"standard"});
 }
 for (const width of [390,1440]) for (const fontScale of ["small","large"]) configurations.push({width,height:width===390?844:900,theme:"dark",density:"comfortable",fontScale});
-for (const width of [360,430,768,769,980,1180,1181,1280,1920,2560]) configurations.push({width,height:width<=768?844:900,theme:"dark",density:"comfortable",fontScale:"standard"});
+for (const width of [360,430,768,769,980,1024,1180,1181,1280,1920,2560]) configurations.push({width,height:width<=768?844:900,theme:"dark",density:"comfortable",fontScale:"standard"});
 configurations.push({width:844,height:390,theme:"dark",density:"comfortable",fontScale:"standard",motion:"reduce"});
+// Exercise the real resize listener, without sending a prompt or changing device settings.
+async function checkComposerInsets(page, height, inset) {
+  const input = page.locator(".agent-input");
+  const draft = "检查图表\n对照日期\n数据来源\n保留草稿";
+  await input.fill("草稿");
+  const initial = await input.boundingBox();
+  await input.fill(draft);
+  assert.ok((await input.boundingBox()).height > initial.height, "Composer must grow with a multiline draft");
+  const setInset = (pixels) => page.evaluate((imeHeight) => {
+    const root = document.documentElement;
+    root.dataset.nativeKeyboard = imeHeight ? "open" : "closed";
+    root.style.setProperty("--native-ime-height", imeHeight + "px");
+    root.style.setProperty("--native-viewport-height", innerHeight + "px");
+    window.dispatchEvent(new Event("gp-native-viewport-resize"));
+  }, pixels);
+  await setInset(inset);
+  await page.locator('html[data-composer-keyboard="open"]').waitFor();
+  for (const control of [input, page.locator(".agent-composer-card .send-btn")]) {
+    const box = await control.boundingBox();
+    assert.ok(box && box.height >= 47.5 && box.y >= 0 && box.y + box.height <= height - inset + 1,
+      `Composer control clipped by simulated keyboard: ${JSON.stringify(box)}`);
+  }
+  await setInset(0);
+  assert.equal(await input.inputValue(), draft);
+}
+
+async function checkWorkspaceInteractions(page, config, route) {
+  const { width, height } = config;
+  const button = name => page.getByRole("button", { name, exact: true });
+  if (route === "screen" && width === 1440) {
+    await button("收起主导航").click();
+    assert.equal((await page.locator(".sidebar").boundingBox()).width, 64);
+    await button("展开主导航").click();
+    assert.equal((await page.locator(".sidebar").boundingBox()).width, 168);
+  } else if (route === "observe") {
+    const plot = page.locator(".kline-market-plot").first();
+    await plot.press("ArrowLeft");
+    await page.locator('[aria-label="选中K线"]').first().waitFor({ state: "attached" });
+    await plot.press("Escape");
+    await page.locator(".kline-fullscreen-toggle").first().click();
+    await button("退出全屏").first().click();
+    await page.locator(".kline-market-workspace.fullscreen").waitFor({ state: "detached" });
+  } else if (route === "backtest") {
+    const editor = page.locator(".backtest-parameter-groups");
+    assert.equal(await editor.isVisible(), false);
+    const plot = page.locator(".equity-chart-plot");
+    await plot.press("Home");
+    const tip = page.locator(".equity-chart-tooltip");
+    const first = await tip.innerText();
+    await plot.press("End");
+    assert.notEqual(first, await tip.innerText());
+    await plot.press("Escape");
+    await tip.waitFor({ state: "hidden" });
+    await button("调整参数").click();
+    await editor.waitFor();
+  } else if (route === "news" && width === 390) {
+    const stream = page.locator(".research-stream-body");
+    const message = page.locator(".research-event").nth(1);
+    await message.waitFor();
+    const top = await stream.evaluate(el => { el.scrollTop = 80; return el.scrollTop; });
+    assert.ok(top > 0);
+    await message.click();
+    await page.waitForFunction(start => document.querySelector(".research-stream-body").scrollTop > start, top);
+    await button("返回消息列表").scrollIntoViewIfNeeded();
+    const pageTop = await page.evaluate(() => window.scrollY);
+    await button("返回消息列表").click();
+    await page.waitForFunction(start => document.querySelector(".research-stream-body").scrollTop === start, top);
+    assert.equal(await page.evaluate(() => window.scrollY), pageTop, "Returning from message details must not add a page shift");
+  } else if (route === "agent" && (width === 390 || width === 844)) {
+    await checkComposerInsets(page, height, width === 390 ? 292 : 174);
+  }
+}
+
 const report = { generatedAt: new Date().toISOString(), checks: [], failures: [] };
 const {server,url}=await startBuiltAppServer();
 const browser=await chromium.launch({headless:true});
@@ -63,6 +137,11 @@ try {
         const directory=resolve(output,name);mkdirSync(directory,{recursive:true});
         await page.screenshot({path:resolve(directory,surface.name+'.png'),fullPage:false});
       }
+      }
+      if (config.theme === "dark" && config.density === "comfortable" && config.fontScale === "standard" &&
+          [390, 844, 1024, 1440].includes(config.width)) {
+        await checkWorkspaceInteractions(page, config, route.name);
+        assert.deepEqual(errors, [], `${name}/${route.name} logged browser errors during interaction`);
       }
     }
     await context.close();

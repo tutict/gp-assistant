@@ -3,6 +3,39 @@
     {
       "device": "desktop-1440-dark",
       "parameters": "backtest-page/desktop-1440-dark/backtest-parameters.png",
+      "dateRendering": {
+        "locale": "zh-CN",
+        "deviceScaleFactor": 1,
+        "parameterBox": {
+          "x": 216,
+          "y": 149,
+          "width": 1176,
+          "height": 273.765625
+        },
+        "inputs": [
+          {
+            "id": "btStart",
+            "value": "2020-01-01",
+            "x": 816,
+            "y": 213.390625,
+            "width": 282,
+            "height": 40
+          },
+          {
+            "id": "btEnd",
+            "value": "2026-08-16",
+            "x": 1110,
+            "y": 213.390625,
+            "width": 282,
+            "height": 40
+          }
+        ]
+      },
+      "resultScroll": {
+        "x": 0,
+        "y": 24,
+        "expectedY": 24.09375
+      },
       "page": "backtest-page/desktop-1440-dark/backtest.png",
       "volatility": "backtest-page/desktop-1440-dark/volatility.png",
       "baselines": {
@@ -11,7 +44,7 @@
           "pass": true,
           "reason": "pixels",
           "differentPixels": 0,
-          "totalPixels": 446368,
+          "totalPixels": 322224,
           "ratio": 0,
           "maxChannelDelta": 0,
           "channelThreshold": 8,
@@ -22,7 +55,7 @@
           "pass": true,
           "reason": "pixels",
           "differentPixels": 0,
-          "totalPixels": 2633760,
+          "totalPixels": 1902240,
           "ratio": 0,
           "maxChannelDelta": 0,
           "channelThreshold": 8,
@@ -33,7 +66,7 @@
           "pass": true,
           "reason": "pixels",
           "differentPixels": 0,
-          "totalPixels": 642912,
+          "totalPixels": 580944,
           "ratio": 0,
           "maxChannelDelta": 0,
           "channelThreshold": 8,
@@ -45,7 +78,7 @@
         "route": "backtest-page",
         "title": "股选优",
         "activeView": "backtest",
-        "rootTextLength": 2511,
+        "rootTextLength": 2489,
         "rootWidth": 1440,
         "rootScrollWidth": 1440,
         "bodyWidth": 1440,
@@ -60,26 +93,26 @@
       },
       "runtimeColors": {
         "tokens": {
-          "text": "rgb(244, 247, 250)",
-          "textSecondary": "rgb(169, 180, 191)",
-          "rise": "rgb(242, 93, 82)",
+          "text": "rgb(240, 243, 246)",
+          "textSecondary": "rgb(166, 175, 188)",
+          "rise": "rgb(255, 112, 101)",
           "fall": "rgb(53, 183, 121)",
           "success": "rgb(53, 183, 121)",
           "error": "rgb(240, 100, 92)",
           "chartLine1": "rgb(78, 157, 255)",
-          "headline": "20px"
+          "headline": "22px"
         },
-        "summary": "rgb(244, 247, 250)",
-        "positiveMetric": "rgb(242, 93, 82)",
+        "summary": "rgb(240, 243, 246)",
+        "positiveMetric": "rgb(255, 112, 101)",
         "negativeMetric": "rgb(53, 183, 121)",
-        "directionalVolatility": "rgb(242, 93, 82)",
-        "neutralVolatility": "rgb(244, 247, 250)",
+        "directionalVolatility": "rgb(255, 112, 101)",
+        "neutralVolatility": "rgb(240, 243, 246)",
         "gatePassed": "rgb(53, 183, 121)",
         "gateFailed": "rgb(240, 100, 92)",
-        "smallMetricLabel": "rgb(169, 180, 191)",
-        "volatilityLabel": "rgb(169, 180, 191)",
-        "interpretationMeta": "rgb(169, 180, 191)",
-        "heroFontSize": "20px",
+        "smallMetricLabel": "rgb(166, 175, 188)",
+        "volatilityLabel": "rgb(166, 175, 188)",
+        "interpretationMeta": "rgb(166, 175, 188)",
+        "heroFontSize": "22px",
         "portfolioCurve": "rgb(78, 157, 255)",
         "negativeVolatility": "rgb(53, 183, 121)"
       }
@@ -87,6 +120,39 @@
     {
       "device": "desktop-1440-light",
       "parameters": "backtest-page/desktop-1440-light/backtest-parameters.png",
+      "dateRendering": {
+        "locale": "zh-CN",
+        "deviceScaleFactor": 1,
+        "parameterBox": {
+          "x": 216,
+          "y": 149,
+          "width": 1176,
+          "height": 273.765625
+        },
+        "inputs": [
+          {
+            "id": "btStart",
+            "value": "2020-01-01",
+            "x": 816,
+            "y": 213.390625,
+            "width": 282,
+            "height": 40
+          },
+          {
+            "id": "btEnd",
+            "value": "2026-08-16",
+            "x": 1110,
+            "y": 213.390625,
+            "width": 282,
+            "height": 40
+          }
+        ]
+      },
+      "resultScroll": {
+        "x": 0,
+        "y": 24,
+        "expectedY": 24.09375
+      },
       "page": "backtest-page/desktop-1440-light/backtest.png",
       "volatility": "backtest-page/desktop-1440-light/volatility.png",
       "baselines": {
@@ -95,7 +161,7 @@
           "pass": true,
           "reason": "pixels",
           "differentPixels": 0,
-          "totalPixels": 446368,
+          "totalPixels": 322224,
           "ratio": 0,
           "maxChannelDelta": 0,
           "channelThreshold": 8,
@@ -106,7 +172,7 @@
           "pass": true,
           "reason": "pixels",
           "differentPixels": 0,
-          "totalPixels": 2633760,
+          "totalPixels": 1902240,
           "ratio": 0,
           "maxChannelDelta": 0,
           "channelThreshold": 8,
@@ -117,7 +183,7 @@
           "pass": true,
           "reason": "pixels",
           "differentPixels": 0,
-          "totalPixels": 642912,
+          "totalPixels": 580944,
           "ratio": 0,
           "maxChannelDelta": 0,
           "channelThreshold": 8,
@@ -129,7 +195,7 @@
         "route": "backtest-page",
         "title": "股选优",
         "activeView": "backtest",
-        "rootTextLength": 2511,
+        "rootTextLength": 2489,
         "rootWidth": 1440,
         "rootScrollWidth": 1440,
         "bodyWidth": 1440,
@@ -144,33 +210,66 @@
       },
       "runtimeColors": {
         "tokens": {
-          "text": "rgb(22, 33, 43)",
-          "textSecondary": "rgb(95, 111, 125)",
-          "rise": "rgb(216, 61, 53)",
-          "fall": "rgb(22, 134, 83)",
+          "text": "rgb(24, 33, 43)",
+          "textSecondary": "rgb(89, 102, 117)",
+          "rise": "rgb(189, 48, 44)",
+          "fall": "rgb(16, 115, 72)",
           "success": "rgb(22, 134, 83)",
           "error": "rgb(201, 55, 48)",
           "chartLine1": "rgb(31, 111, 214)",
-          "headline": "20px"
+          "headline": "22px"
         },
-        "summary": "rgb(22, 33, 43)",
-        "positiveMetric": "rgb(216, 61, 53)",
-        "negativeMetric": "rgb(22, 134, 83)",
-        "directionalVolatility": "rgb(216, 61, 53)",
-        "neutralVolatility": "rgb(22, 33, 43)",
+        "summary": "rgb(24, 33, 43)",
+        "positiveMetric": "rgb(189, 48, 44)",
+        "negativeMetric": "rgb(16, 115, 72)",
+        "directionalVolatility": "rgb(189, 48, 44)",
+        "neutralVolatility": "rgb(24, 33, 43)",
         "gatePassed": "rgb(22, 134, 83)",
         "gateFailed": "rgb(201, 55, 48)",
-        "smallMetricLabel": "rgb(95, 111, 125)",
-        "volatilityLabel": "rgb(95, 111, 125)",
-        "interpretationMeta": "rgb(95, 111, 125)",
-        "heroFontSize": "20px",
+        "smallMetricLabel": "rgb(89, 102, 117)",
+        "volatilityLabel": "rgb(89, 102, 117)",
+        "interpretationMeta": "rgb(89, 102, 117)",
+        "heroFontSize": "22px",
         "portfolioCurve": "rgb(31, 111, 214)",
-        "negativeVolatility": "rgb(22, 134, 83)"
+        "negativeVolatility": "rgb(16, 115, 72)"
       }
     },
     {
       "device": "desktop-1920-dark",
       "parameters": "backtest-page/desktop-1920-dark/backtest-parameters.png",
+      "dateRendering": {
+        "locale": "zh-CN",
+        "deviceScaleFactor": 1,
+        "parameterBox": {
+          "x": 364,
+          "y": 149,
+          "width": 1360,
+          "height": 273.765625
+        },
+        "inputs": [
+          {
+            "id": "btStart",
+            "value": "2020-01-01",
+            "x": 1056,
+            "y": 213.390625,
+            "width": 328,
+            "height": 40
+          },
+          {
+            "id": "btEnd",
+            "value": "2026-08-16",
+            "x": 1396,
+            "y": 213.390625,
+            "width": 328,
+            "height": 40
+          }
+        ]
+      },
+      "resultScroll": {
+        "x": 0,
+        "y": 24,
+        "expectedY": 24.09375
+      },
       "page": "backtest-page/desktop-1920-dark/backtest.png",
       "volatility": "backtest-page/desktop-1920-dark/volatility.png",
       "baselines": {
@@ -179,9 +278,9 @@
           "pass": true,
           "reason": "pixels",
           "differentPixels": 0,
-          "totalPixels": 509704,
+          "totalPixels": 372640,
           "ratio": 0,
-          "maxChannelDelta": 1,
+          "maxChannelDelta": 0,
           "channelThreshold": 8,
           "maxDiffRatio": 0.001
         },
@@ -190,7 +289,7 @@
           "pass": true,
           "reason": "pixels",
           "differentPixels": 0,
-          "totalPixels": 3511680,
+          "totalPixels": 2647680,
           "ratio": 0,
           "maxChannelDelta": 0,
           "channelThreshold": 8,
@@ -201,7 +300,7 @@
           "pass": true,
           "reason": "pixels",
           "differentPixels": 0,
-          "totalPixels": 734136,
+          "totalPixels": 671840,
           "ratio": 0,
           "maxChannelDelta": 0,
           "channelThreshold": 8,
@@ -213,7 +312,7 @@
         "route": "backtest-page",
         "title": "股选优",
         "activeView": "backtest",
-        "rootTextLength": 2511,
+        "rootTextLength": 2489,
         "rootWidth": 1920,
         "rootScrollWidth": 1920,
         "bodyWidth": 1920,
@@ -228,26 +327,26 @@
       },
       "runtimeColors": {
         "tokens": {
-          "text": "rgb(244, 247, 250)",
-          "textSecondary": "rgb(169, 180, 191)",
-          "rise": "rgb(242, 93, 82)",
+          "text": "rgb(240, 243, 246)",
+          "textSecondary": "rgb(166, 175, 188)",
+          "rise": "rgb(255, 112, 101)",
           "fall": "rgb(53, 183, 121)",
           "success": "rgb(53, 183, 121)",
           "error": "rgb(240, 100, 92)",
           "chartLine1": "rgb(78, 157, 255)",
-          "headline": "20px"
+          "headline": "22px"
         },
-        "summary": "rgb(244, 247, 250)",
-        "positiveMetric": "rgb(242, 93, 82)",
+        "summary": "rgb(240, 243, 246)",
+        "positiveMetric": "rgb(255, 112, 101)",
         "negativeMetric": "rgb(53, 183, 121)",
-        "directionalVolatility": "rgb(242, 93, 82)",
-        "neutralVolatility": "rgb(244, 247, 250)",
+        "directionalVolatility": "rgb(255, 112, 101)",
+        "neutralVolatility": "rgb(240, 243, 246)",
         "gatePassed": "rgb(53, 183, 121)",
         "gateFailed": "rgb(240, 100, 92)",
-        "smallMetricLabel": "rgb(169, 180, 191)",
-        "volatilityLabel": "rgb(169, 180, 191)",
-        "interpretationMeta": "rgb(169, 180, 191)",
-        "heroFontSize": "20px",
+        "smallMetricLabel": "rgb(166, 175, 188)",
+        "volatilityLabel": "rgb(166, 175, 188)",
+        "interpretationMeta": "rgb(166, 175, 188)",
+        "heroFontSize": "22px",
         "portfolioCurve": "rgb(78, 157, 255)",
         "negativeVolatility": "rgb(53, 183, 121)"
       }
@@ -255,6 +354,39 @@
     {
       "device": "desktop-1920-light",
       "parameters": "backtest-page/desktop-1920-light/backtest-parameters.png",
+      "dateRendering": {
+        "locale": "zh-CN",
+        "deviceScaleFactor": 1,
+        "parameterBox": {
+          "x": 364,
+          "y": 149,
+          "width": 1360,
+          "height": 273.765625
+        },
+        "inputs": [
+          {
+            "id": "btStart",
+            "value": "2020-01-01",
+            "x": 1056,
+            "y": 213.390625,
+            "width": 328,
+            "height": 40
+          },
+          {
+            "id": "btEnd",
+            "value": "2026-08-16",
+            "x": 1396,
+            "y": 213.390625,
+            "width": 328,
+            "height": 40
+          }
+        ]
+      },
+      "resultScroll": {
+        "x": 0,
+        "y": 24,
+        "expectedY": 24.09375
+      },
       "page": "backtest-page/desktop-1920-light/backtest.png",
       "volatility": "backtest-page/desktop-1920-light/volatility.png",
       "baselines": {
@@ -263,9 +395,9 @@
           "pass": true,
           "reason": "pixels",
           "differentPixels": 0,
-          "totalPixels": 509704,
+          "totalPixels": 372640,
           "ratio": 0,
-          "maxChannelDelta": 1,
+          "maxChannelDelta": 0,
           "channelThreshold": 8,
           "maxDiffRatio": 0.001
         },
@@ -274,7 +406,7 @@
           "pass": true,
           "reason": "pixels",
           "differentPixels": 0,
-          "totalPixels": 3511680,
+          "totalPixels": 2647680,
           "ratio": 0,
           "maxChannelDelta": 0,
           "channelThreshold": 8,
@@ -285,7 +417,7 @@
           "pass": true,
           "reason": "pixels",
           "differentPixels": 0,
-          "totalPixels": 734136,
+          "totalPixels": 671840,
           "ratio": 0,
           "maxChannelDelta": 0,
           "channelThreshold": 8,
@@ -297,7 +429,7 @@
         "route": "backtest-page",
         "title": "股选优",
         "activeView": "backtest",
-        "rootTextLength": 2511,
+        "rootTextLength": 2489,
         "rootWidth": 1920,
         "rootScrollWidth": 1920,
         "bodyWidth": 1920,
@@ -312,33 +444,66 @@
       },
       "runtimeColors": {
         "tokens": {
-          "text": "rgb(22, 33, 43)",
-          "textSecondary": "rgb(95, 111, 125)",
-          "rise": "rgb(216, 61, 53)",
-          "fall": "rgb(22, 134, 83)",
+          "text": "rgb(24, 33, 43)",
+          "textSecondary": "rgb(89, 102, 117)",
+          "rise": "rgb(189, 48, 44)",
+          "fall": "rgb(16, 115, 72)",
           "success": "rgb(22, 134, 83)",
           "error": "rgb(201, 55, 48)",
           "chartLine1": "rgb(31, 111, 214)",
-          "headline": "20px"
+          "headline": "22px"
         },
-        "summary": "rgb(22, 33, 43)",
-        "positiveMetric": "rgb(216, 61, 53)",
-        "negativeMetric": "rgb(22, 134, 83)",
-        "directionalVolatility": "rgb(216, 61, 53)",
-        "neutralVolatility": "rgb(22, 33, 43)",
+        "summary": "rgb(24, 33, 43)",
+        "positiveMetric": "rgb(189, 48, 44)",
+        "negativeMetric": "rgb(16, 115, 72)",
+        "directionalVolatility": "rgb(189, 48, 44)",
+        "neutralVolatility": "rgb(24, 33, 43)",
         "gatePassed": "rgb(22, 134, 83)",
         "gateFailed": "rgb(201, 55, 48)",
-        "smallMetricLabel": "rgb(95, 111, 125)",
-        "volatilityLabel": "rgb(95, 111, 125)",
-        "interpretationMeta": "rgb(95, 111, 125)",
-        "heroFontSize": "20px",
+        "smallMetricLabel": "rgb(89, 102, 117)",
+        "volatilityLabel": "rgb(89, 102, 117)",
+        "interpretationMeta": "rgb(89, 102, 117)",
+        "heroFontSize": "22px",
         "portfolioCurve": "rgb(31, 111, 214)",
-        "negativeVolatility": "rgb(22, 134, 83)"
+        "negativeVolatility": "rgb(16, 115, 72)"
       }
     },
     {
       "device": "phone-390-dark",
       "parameters": "backtest-page/phone-390-dark/backtest-parameters.png",
+      "dateRendering": {
+        "locale": "zh-CN",
+        "deviceScaleFactor": 3,
+        "parameterBox": {
+          "x": 20,
+          "y": 185,
+          "width": 350,
+          "height": 663.546875
+        },
+        "inputs": [
+          {
+            "id": "btStart",
+            "value": "2020-01-01",
+            "x": 20,
+            "y": 391.96875,
+            "width": 350,
+            "height": 48
+          },
+          {
+            "id": "btEnd",
+            "value": "2026-08-16",
+            "x": 20,
+            "y": 471.765625,
+            "width": 350,
+            "height": 48
+          }
+        ]
+      },
+      "resultScroll": {
+        "x": 0,
+        "y": 9,
+        "expectedY": 8.796875
+      },
       "page": "backtest-page/phone-390-dark/backtest.png",
       "volatility": "backtest-page/phone-390-dark/volatility.png",
       "baselines": {
@@ -347,7 +512,7 @@
           "pass": true,
           "reason": "pixels",
           "differentPixels": 0,
-          "totalPixels": 3349170,
+          "totalPixels": 2091600,
           "ratio": 0,
           "maxChannelDelta": 0,
           "channelThreshold": 8,
@@ -358,7 +523,7 @@
           "pass": true,
           "reason": "pixels",
           "differentPixels": 0,
-          "totalPixels": 6275880,
+          "totalPixels": 5791500,
           "ratio": 0,
           "maxChannelDelta": 0,
           "channelThreshold": 8,
@@ -369,7 +534,7 @@
           "pass": true,
           "reason": "pixels",
           "differentPixels": 0,
-          "totalPixels": 3426588,
+          "totalPixels": 2866500,
           "ratio": 0,
           "maxChannelDelta": 0,
           "channelThreshold": 8,
@@ -381,7 +546,7 @@
         "route": "backtest-page",
         "title": "股选优",
         "activeView": "backtest",
-        "rootTextLength": 2528,
+        "rootTextLength": 2489,
         "rootWidth": 390,
         "rootScrollWidth": 390,
         "bodyWidth": 390,
@@ -396,26 +561,26 @@
       },
       "runtimeColors": {
         "tokens": {
-          "text": "rgb(244, 247, 250)",
-          "textSecondary": "rgb(169, 180, 191)",
-          "rise": "rgb(242, 93, 82)",
+          "text": "rgb(240, 243, 246)",
+          "textSecondary": "rgb(166, 175, 188)",
+          "rise": "rgb(255, 112, 101)",
           "fall": "rgb(53, 183, 121)",
           "success": "rgb(53, 183, 121)",
           "error": "rgb(240, 100, 92)",
           "chartLine1": "rgb(78, 157, 255)",
-          "headline": "18px"
+          "headline": "20px"
         },
-        "summary": "rgb(244, 247, 250)",
-        "positiveMetric": "rgb(242, 93, 82)",
+        "summary": "rgb(240, 243, 246)",
+        "positiveMetric": "rgb(255, 112, 101)",
         "negativeMetric": "rgb(53, 183, 121)",
-        "directionalVolatility": "rgb(242, 93, 82)",
-        "neutralVolatility": "rgb(244, 247, 250)",
+        "directionalVolatility": "rgb(255, 112, 101)",
+        "neutralVolatility": "rgb(240, 243, 246)",
         "gatePassed": "rgb(53, 183, 121)",
         "gateFailed": "rgb(240, 100, 92)",
-        "smallMetricLabel": "rgb(169, 180, 191)",
-        "volatilityLabel": "rgb(169, 180, 191)",
-        "interpretationMeta": "rgb(169, 180, 191)",
-        "heroFontSize": "18px",
+        "smallMetricLabel": "rgb(166, 175, 188)",
+        "volatilityLabel": "rgb(166, 175, 188)",
+        "interpretationMeta": "rgb(166, 175, 188)",
+        "heroFontSize": "20px",
         "portfolioCurve": "rgb(78, 157, 255)",
         "negativeVolatility": "rgb(53, 183, 121)"
       }
@@ -423,6 +588,39 @@
     {
       "device": "phone-390-light",
       "parameters": "backtest-page/phone-390-light/backtest-parameters.png",
+      "dateRendering": {
+        "locale": "zh-CN",
+        "deviceScaleFactor": 3,
+        "parameterBox": {
+          "x": 20,
+          "y": 185,
+          "width": 350,
+          "height": 663.546875
+        },
+        "inputs": [
+          {
+            "id": "btStart",
+            "value": "2020-01-01",
+            "x": 20,
+            "y": 391.96875,
+            "width": 350,
+            "height": 48
+          },
+          {
+            "id": "btEnd",
+            "value": "2026-08-16",
+            "x": 20,
+            "y": 471.765625,
+            "width": 350,
+            "height": 48
+          }
+        ]
+      },
+      "resultScroll": {
+        "x": 0,
+        "y": 9,
+        "expectedY": 8.796875
+      },
       "page": "backtest-page/phone-390-light/backtest.png",
       "volatility": "backtest-page/phone-390-light/volatility.png",
       "baselines": {
@@ -431,7 +629,7 @@
           "pass": true,
           "reason": "pixels",
           "differentPixels": 0,
-          "totalPixels": 3349170,
+          "totalPixels": 2091600,
           "ratio": 0,
           "maxChannelDelta": 0,
           "channelThreshold": 8,
@@ -442,7 +640,7 @@
           "pass": true,
           "reason": "pixels",
           "differentPixels": 0,
-          "totalPixels": 6275880,
+          "totalPixels": 5791500,
           "ratio": 0,
           "maxChannelDelta": 0,
           "channelThreshold": 8,
@@ -453,7 +651,7 @@
           "pass": true,
           "reason": "pixels",
           "differentPixels": 0,
-          "totalPixels": 3426588,
+          "totalPixels": 2866500,
           "ratio": 0,
           "maxChannelDelta": 0,
           "channelThreshold": 8,
@@ -465,7 +663,7 @@
         "route": "backtest-page",
         "title": "股选优",
         "activeView": "backtest",
-        "rootTextLength": 2528,
+        "rootTextLength": 2489,
         "rootWidth": 390,
         "rootScrollWidth": 390,
         "bodyWidth": 390,
@@ -480,28 +678,28 @@
       },
       "runtimeColors": {
         "tokens": {
-          "text": "rgb(22, 33, 43)",
-          "textSecondary": "rgb(95, 111, 125)",
-          "rise": "rgb(216, 61, 53)",
-          "fall": "rgb(22, 134, 83)",
+          "text": "rgb(24, 33, 43)",
+          "textSecondary": "rgb(89, 102, 117)",
+          "rise": "rgb(189, 48, 44)",
+          "fall": "rgb(16, 115, 72)",
           "success": "rgb(22, 134, 83)",
           "error": "rgb(201, 55, 48)",
           "chartLine1": "rgb(31, 111, 214)",
-          "headline": "18px"
+          "headline": "20px"
         },
-        "summary": "rgb(22, 33, 43)",
-        "positiveMetric": "rgb(216, 61, 53)",
-        "negativeMetric": "rgb(22, 134, 83)",
-        "directionalVolatility": "rgb(216, 61, 53)",
-        "neutralVolatility": "rgb(22, 33, 43)",
+        "summary": "rgb(24, 33, 43)",
+        "positiveMetric": "rgb(189, 48, 44)",
+        "negativeMetric": "rgb(16, 115, 72)",
+        "directionalVolatility": "rgb(189, 48, 44)",
+        "neutralVolatility": "rgb(24, 33, 43)",
         "gatePassed": "rgb(22, 134, 83)",
         "gateFailed": "rgb(201, 55, 48)",
-        "smallMetricLabel": "rgb(95, 111, 125)",
-        "volatilityLabel": "rgb(95, 111, 125)",
-        "interpretationMeta": "rgb(95, 111, 125)",
-        "heroFontSize": "18px",
+        "smallMetricLabel": "rgb(89, 102, 117)",
+        "volatilityLabel": "rgb(89, 102, 117)",
+        "interpretationMeta": "rgb(89, 102, 117)",
+        "heroFontSize": "20px",
         "portfolioCurve": "rgb(31, 111, 214)",
-        "negativeVolatility": "rgb(22, 134, 83)"
+        "negativeVolatility": "rgb(16, 115, 72)"
       }
     }
   ]

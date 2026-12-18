@@ -321,6 +321,40 @@ describe("ObservePanel requests", () => {
     expect(renderer.root.findByProps({ className: "observe-detail-disclosure" }).props.open).toBe(true);
     await act(async () => renderer.unmount());
   });
+  it("keeps dated quotes, translated risks and chart facts visible without repeating them in details", async () => {
+    const stock = { code: "600519.SH", name: "贵州茅台", industry: "白酒", pe: 18.5 };
+    const result = {
+      stock, source: "local",
+      data_metadata: { data_policy: "cache_only", quote_as_of: "20261104150546" },
+      trend: {
+        stock,
+        signal: {
+          code: stock.code, date: "20261103", close: 101, previous_close: 100,
+          support: 97, resistance: 103, risk_flags: ["low_volume", "below_support", "low_volume"],
+        },
+        series: [],
+      },
+    };
+    let renderer!: ReactTestRenderer;
+    await act(async () => { renderer = create(<ObserveResultView result={result} />); });
+    const root = renderer.root;
+    expect(root.findByType("h2").findByProps({ className: "observe-symbol" }).children).toEqual([stock.code]);
+    const heading = root.findByProps({ className: "observe-overview-data-summary" });
+    expect(heading.findByType("time").children).toEqual(["2026-11-04 15:05"]);
+    expect(heading.findByProps({ children: "本地缓存" })).toBeTruthy();
+    const verdict = root.findByProps({ "aria-label": "当前观察结论" });
+    expect(verdict.findByProps({ children: "成交量不足、跌破支撑" })).toBeTruthy();
+    expect(root.findByProps({ "aria-label": "关键数值" }).findAllByType("dd").map(node => node.children[0]))
+      .toEqual(["101.00", "+1.00%", "97.00", "103.00"]);
+    const desk = root.findByProps({ className: "observe-chart-desk" });
+    expect(desk.findByProps({ role: "status" }).findByType("strong").children.join("")).toContain("行情数据不足");
+    const facts = desk.findByProps({ "aria-label": "行情参考" });
+    expect(facts.findByProps({ children: "18.50" })).toBeTruthy();
+    const detail = root.findByProps({ className: "observe-detail-disclosure" });
+    expect(detail.findAll(node => ["行情与估值", "风险标记", "最新价", "压力位"].includes(node.props.children))).toHaveLength(0);
+    await act(async () => renderer.unmount());
+  });
+
   it("shows a clear ST status beside an A-share observation heading", async () => {
     let renderer!: ReactTestRenderer;
     await act(async () => {

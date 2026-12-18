@@ -11,6 +11,10 @@
 @import "./sentiment.css" layer(pages);
 @import "./viewport.css" layer(responsive);
 @import "./responsive.css" layer(responsive);
+@import "./observe-desk.css" layer(responsive);
+@import "./backtest-desk.css" layer(responsive);
+@import "./news-desk.css" layer(responsive);
+@import "./assistant-desk.css" layer(responsive);
 
 * {
   scrollbar-color: var(--surface-3) transparent;

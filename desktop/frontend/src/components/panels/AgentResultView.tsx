@@ -1,4 +1,4 @@
-import { Component, useId, useState, type ReactNode } from "react";
+import { Component, useId, useMemo, useState, type ReactNode } from "react";
 import type { AgentEvidenceItem, AgentResult, BacktestResult, HkObserveResult, NewsRagResult, ObserveResult, StockRowView, WatchlistItem } from "../../types";
 import { actionResultKind, normalizeScreenRows } from "../../lib/contracts";
 import { agentHarnessExecutionLabel, agentHarnessLabel, MAX_AGENT_EVIDENCE_ITEMS } from "../../lib/agent";
@@ -9,6 +9,7 @@ import { NewsRagView } from "./NewsRagPanel";
 import { ObserveResultView } from "./ObservePanel";
 import { toHkSharedObserveResult } from "./hkObserveAdapter";
 import { openExternalUrl } from "../../lib/tauri";
+import { AgentMarkdown, type AgentCitations } from "./AgentMarkdown";
 
 export const AGENT_RESULT_UNAVAILABLE_TEXT = "结果不可用";
 
@@ -50,9 +51,13 @@ export function AgentResultView({ result, watchlist, onToggleWatchlist, reply = 
 }) {
   const showDomain = hasDomainView(result);
   const citationPrefix = `agent-evidence-${useId().replace(/[^a-zA-Z0-9_-]/g, "")}`;
+  const citations = useMemo(() => {
+    const evidence = Array.isArray(result.evidence_summary) ? result.evidence_summary.slice(0, MAX_AGENT_EVIDENCE_ITEMS) : [];
+    return { prefix: citationPrefix, ids: new Set(evidence.flatMap((item, index) => item ? [evidenceId(item, index)] : [])) };
+  }, [citationPrefix, result.evidence_summary]);
   return (
     <div className="agent-result-stack">
-      {reply && <p className={replyClassName}><CitedText text={reply} result={result} citationPrefix={citationPrefix} /></p>}
+      {reply && <div className={replyClassName}><AgentMarkdown text={reply} citations={citations} /></div>}
       {result.research_context && (
         <div className="agent-research-context" role="status">
           <strong>{result.research_context.stock_code} · {result.research_context.reused ? "沿用研究快照" : "本次研究快照"}</strong>
@@ -61,7 +66,7 @@ export function AgentResultView({ result, watchlist, onToggleWatchlist, reply = 
         </div>
       )}
       <ResultRenderBoundary result={result}>
-        <AgentAnswerSections result={result} citationPrefix={citationPrefix} />
+        <AgentAnswerSections result={result} citations={citations} />
       </ResultRenderBoundary>
       {showDomain && (
         <ResultRenderBoundary result={result}>
@@ -142,23 +147,6 @@ function evidenceId(item: AgentEvidenceItem, index: number) {
   return item.id && /^E[1-9]\d*$/.test(item.id) ? item.id : `E${index + 1}`;
 }
 
-function CitedText({ text, result, citationPrefix }: { text: string; result: AgentResult; citationPrefix: string }) {
-  const evidence = Array.isArray(result.evidence_summary) ? result.evidence_summary.slice(0, MAX_AGENT_EVIDENCE_ITEMS) : [];
-  const ids = new Set(evidence.map(evidenceId));
-  return <>{String(text).split(/(\[E\d+\])/g).map((part, index) => {
-    const id = /^\[(E\d+)\]$/.exec(part)?.[1];
-    return id && ids.has(id)
-      ? <a key={index} className="agent-inline-citation" href={`#${citationPrefix}-${id}`} aria-label={`查看证据 ${id}`} onClick={event => {
-        // The app owns hash navigation; citations only move focus within this answer.
-        event.preventDefault();
-        const target = event.currentTarget.ownerDocument.getElementById(`${citationPrefix}-${id}`);
-        target?.scrollIntoView({ block: "nearest", inline: "nearest" });
-        target?.focus({ preventScroll: true });
-      }}>{part}</a>
-      : part;
-  })}</>;
-}
-
 const EVIDENCE_STATUS_LABELS: Record<string, string> = {
   candidate: "候选数据，尚未核验", candidate_only: "候选数据，尚未核验", unverified: "尚未核验", verified: "已核验",
   official: "官方披露", official_disclosure: "官方披露", official_disclosure_unaudited: "官方披露，未经审计",
@@ -170,7 +158,7 @@ const EVIDENCE_SOURCE_LABELS: Record<string, string> = {
 };
 const EVIDENCE_UNIT_LABELS: Record<string, string> = { million: "百万元", billion: "十亿元", percent: "%", per_share: "每股" };
 
-function AgentAnswerSections({ result, citationPrefix }: { result: AgentResult; citationPrefix: string }) {
+function AgentAnswerSections({ result, citations }: { result: AgentResult; citations: AgentCitations }) {
   const sections = Array.isArray(result.answer_sections) ? result.answer_sections : [];
   const modelSections = Array.isArray(result.model_answer_sections) ? result.model_answer_sections : [];
   if (!sections.length && !modelSections.length) return null;
@@ -180,7 +168,7 @@ function AgentAnswerSections({ result, citationPrefix }: { result: AgentResult; 
         {sections.map((section, index) => (
           <article key={String(section.title || "section") + "-" + index}>
             <strong>{section.title || "结论"}</strong>
-            {(section.bullets || []).map((bullet, bulletIndex) => <p key={bulletIndex}><CitedText text={bullet} result={result} citationPrefix={citationPrefix} /></p>)}
+            {(section.bullets || []).map((bullet, bulletIndex) => <AgentMarkdown key={bulletIndex} text={bullet} citations={citations} />)}
           </article>
         ))}
       </div>
@@ -195,7 +183,7 @@ function AgentAnswerSections({ result, citationPrefix }: { result: AgentResult; 
           {modelSections.map((section, index) => (
             <article key={String(section.title || "model-section") + "-" + index}>
               <strong>{section.title || "研究推断"}</strong>
-              {(section.bullets || []).map((bullet, bulletIndex) => <p key={bulletIndex}><CitedText text={bullet} result={result} citationPrefix={citationPrefix} /></p>)}
+              {(section.bullets || []).map((bullet, bulletIndex) => <AgentMarkdown key={bulletIndex} text={bullet} citations={citations} />)}
             </article>
           ))}
         </div>

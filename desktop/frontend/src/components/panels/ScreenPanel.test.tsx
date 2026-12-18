@@ -3,6 +3,7 @@ import { act, create, type ReactTestRenderer } from "react-test-renderer";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { FilterCriteria } from "../FilterBar";
 import { CriteriaFields } from "../CriteriaFields";
+import { DEFAULT_FILTER_CRITERIA } from "../../lib/screenCriteria";
 
 const { postJsonMock } = vi.hoisted(() => ({ postJsonMock: vi.fn() }));
 vi.mock("../../lib/tauri", () => ({ postJson: postJsonMock, getTauriListen: () => undefined }));
@@ -194,7 +195,7 @@ describe("ScreenPanel result workflow", () => {
   });
 
   const button = (label: string) => renderer!.root.find(node => node.type === "button" && node.children.includes(label));
-  const panel = (criteria = panelCriteria, change = vi.fn()) => <ScreenPanel criteria={criteria} onCriteriaChange={change} watchlist={[]} onWatchlistChange={() => undefined} onRunBacktest={backtest} />;
+  const panel = (criteria = panelCriteria, change = vi.fn(), active = true) => <ScreenPanel active={active} criteria={criteria} onCriteriaChange={change} watchlist={[]} onWatchlistChange={() => undefined} onRunBacktest={backtest} />;
   const backtest = vi.fn();
   const startPanel = async () => {
     await act(async () => { renderer = create(panel()); });
@@ -202,6 +203,78 @@ describe("ScreenPanel result workflow", () => {
   const runPanel = async () => {
     await act(async () => { button("运行筛选").props.onClick(); await Promise.resolve(); });
   };
+
+  it("collapses the desktop editor while keeping the applied criteria and result visible", async () => {
+    postJsonMock.mockResolvedValue(cachedResult);
+    await startPanel();
+    await act(async () => button("自定义选股").props.onClick());
+    expect(button("收起条件").props["aria-expanded"]).toBe(true);
+    await runPanel();
+    await act(async () => button("收起条件").props.onClick());
+    expect(button("调整条件").props["aria-expanded"]).toBe(false);
+    expect(renderer!.root.findAllByType(CriteriaFields)).toHaveLength(0);
+    expect(renderer!.root.findByProps({ className: "screen-criteria-summary" }).findAllByType("span")[0].children.join("")).toContain("PE≤25");
+    expect(renderer!.root.findAll(n => n.type === "strong" && n.children.includes("保留的候选"))).toHaveLength(1);
+    await act(async () => button("调整条件").props.onClick());
+    expect(renderer!.root.findByType(CriteriaFields).props.criteria).toEqual(panelCriteria);
+    expect(postJsonMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("resets custom filters without running a query or replacing the displayed snapshot", async () => {
+    const change = vi.fn();
+    postJsonMock.mockResolvedValue(cachedResult);
+    await act(async () => { renderer = create(panel(panelCriteria, change)); });
+    await act(async () => button("自定义选股").props.onClick());
+    await runPanel();
+    await act(async () => button("重置条件").props.onClick());
+    expect(change).toHaveBeenCalledWith(DEFAULT_FILTER_CRITERIA);
+    await act(async () => renderer!.update(panel(DEFAULT_FILTER_CRITERIA, change)));
+    expect(button("重置条件").props.disabled).toBe(true);
+    expect(renderer!.root.findByProps({ className: "screen-result-conditions" }).children.join(" ")).toContain("PE≤25");
+    expect(postJsonMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("discards only the mobile draft on navigation and releases the sheet scroll lock", async () => {
+    Object.assign(window, { matchMedia: () => ({ matches: true, addEventListener: vi.fn(), removeEventListener: vi.fn() }) });
+    const body = { style: { overflow: "auto" } };
+    vi.stubGlobal("document", { body, activeElement: null, addEventListener: vi.fn(), removeEventListener: vi.fn() });
+    const change = vi.fn();
+    postJsonMock.mockResolvedValue(cachedResult);
+    await act(async () => { renderer = create(panel(panelCriteria, change)); });
+    await act(async () => button("自定义选股").props.onClick());
+    await runPanel();
+    await act(async () => button("调整条件").props.onClick());
+    expect(body.style.overflow).toBe("hidden");
+    await act(async () => renderer!.update(panel(panelCriteria, change, false)));
+    expect(body.style.overflow).toBe("auto");
+    await act(async () => renderer!.update(panel(panelCriteria, change)));
+    expect(renderer!.root.findAllByProps({ role: "dialog" })).toHaveLength(0);
+    await act(async () => button("调整条件").props.onClick());
+    await act(async () => button("重置条件").props.onClick());
+    expect(renderer!.root.findByType(CriteriaFields).props.criteria).toEqual(DEFAULT_FILTER_CRITERIA);
+    await act(async () => button("取消").props.onClick());
+    await act(async () => button("调整条件").props.onClick());
+    expect(renderer!.root.findByType(CriteriaFields).props.criteria).toEqual(panelCriteria);
+    expect(change).not.toHaveBeenCalled();
+    expect(postJsonMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("moves between screening tabs by keyboard without starting a run", async () => {
+    await startPanel();
+    const press = async (from: string, key: string, to: string) => {
+      const preventDefault = vi.fn();
+      await act(async () => button(from).props.onKeyDown({ key, preventDefault }));
+      expect(preventDefault).toHaveBeenCalled();
+      expect(button(to).props["aria-selected"]).toBe(true);
+      expect(button(to).props.tabIndex).toBe(0);
+      expect(button(from).props.tabIndex).toBe(-1);
+    };
+    await press("智能选股", "ArrowLeft", "趋势选股");
+    await press("趋势选股", "ArrowRight", "智能选股");
+    await press("智能选股", "End", "趋势选股");
+    await press("趋势选股", "Home", "智能选股");
+    expect(postJsonMock).not.toHaveBeenCalled();
+  });
 
   it("keeps cached results and their criteria snapshot during a refresh and retry", async () => {
     backtest.mockReset();

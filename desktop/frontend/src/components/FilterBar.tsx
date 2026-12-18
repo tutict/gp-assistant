@@ -463,6 +463,7 @@ export function FilterBar({ status, onStatusChange }: FilterBarProps) {
       ) : (
         <section className={`research-context-bar screen-toolbar screen-toolbar-card screen-toolbar-compact ${refreshing ? "refreshing" : ""}`} aria-label="股票池数据工具栏">
           <div className="screen-toolbar-compact-row">
+            <h2>股票筛选</h2>
             {desktopStatusTone === "warning" && (
               <div className="screen-toolbar-status warning" aria-label="股票池状态">
                 <span className="screen-toolbar-status-dot" aria-hidden="true" />

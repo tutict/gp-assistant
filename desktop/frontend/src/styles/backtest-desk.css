@@ -1,0 +1,427 @@
+/* Keep the editor, the submitted conditions and the result on one work surface. */
+.backtest-desk {
+  gap: var(--space-3);
+  padding: var(--space-4);
+  border-radius: var(--radius-md);
+  background: var(--surface);
+}
+
+.backtest-desk > .panel-result { padding: 0; }
+.backtest-desk .panel-feedback-empty {
+  min-height: 0;
+  padding: var(--space-3) 0;
+  border: 0;
+  background: transparent;
+}
+
+.backtest-desk .backtest-context {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2) var(--space-4);
+  min-height: 0;
+  margin: 0;
+  padding: 0 0 var(--space-3);
+  border: 0;
+  border-bottom: 1px solid var(--line-soft);
+  border-radius: 0;
+}
+
+.backtest-context h3 {
+  margin: 0;
+  font-size: var(--fs-title);
+  line-height: 1.4;
+  scroll-margin-top: calc(var(--header-height) + var(--safe-top) + var(--space-6));
+}
+
+.backtest-actions {
+  display: flex;
+  gap: var(--space-2);
+  margin-left: auto;
+}
+
+.backtest-desk .backtest-source-switch {
+  padding: 0;
+  gap: 0;
+  border: 0;
+}
+
+.backtest-desk .source-toggle,
+.backtest-actions button {
+  min-height: var(--control-height);
+  padding: var(--space-1) var(--space-4);
+  font-size: var(--fs-body);
+  font-weight: 650;
+  line-height: 1.4;
+  cursor: pointer;
+}
+
+.backtest-desk .source-toggle.active {
+  background: var(--surface-raised);
+  color: var(--text);
+  box-shadow: none;
+  outline: 1px solid var(--control-line);
+  outline-offset: -1px;
+}
+
+.backtest-desk .source-toggle:focus-visible {
+  position: relative;
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.backtest-actions .backtest-parameter-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  color: var(--accent-text);
+}
+
+.backtest-actions .backtest-parameter-toggle::after {
+  content: "";
+  width: var(--space-2);
+  height: var(--space-2);
+  border: solid currentColor;
+  border-width: 0 2px 2px 0;
+  transform: translateY(-25%) rotate(45deg);
+}
+
+.backtest-actions [aria-expanded="true"]::after { transform: translateY(25%) rotate(225deg); }
+.backtest-actions .backtest-parameter-toggle:hover:not(:disabled) { background: var(--accent-soft); }
+.backtest-actions .backtest-run-button {
+  background: var(--accent-action);
+  border-color: var(--accent-action);
+}
+.backtest-actions .backtest-run-button:hover:not(:disabled) {
+  background: var(--accent-action-hover);
+  border-color: var(--accent-action-hover);
+}
+.backtest-desk button:disabled { cursor: not-allowed; }
+
+/* Scope and date controls share the first line. The portfolio spans the desk. */
+.backtest-desk .backtest-parameter-groups {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--space-4) var(--space-6);
+  padding: var(--space-4) 0 0;
+  border: 0;
+  border-radius: 0;
+}
+
+.backtest-desk .backtest-field-group {
+  grid-column: auto;
+  padding: 0;
+  border: 0;
+}
+
+.backtest-desk .backtest-field-group:nth-child(3),
+.backtest-desk .compact-context {
+  grid-column: 1 / -1;
+}
+
+.backtest-field-group > header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--space-1) var(--space-3);
+  padding-bottom: var(--space-2);
+}
+
+.backtest-field-group .backtest-context-head,
+.backtest-field-group .backtest-field-note {
+  width: auto;
+  margin: 0;
+  color: var(--text-secondary);
+}
+
+.backtest-desk .backtest-field-grid {
+  gap: var(--space-3);
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+.backtest-desk .backtest-portfolio-fields { grid-template-columns: repeat(5, minmax(0, 1fr)); }
+.backtest-desk .backtest-field-grid :is(input, select) {
+  max-width: 100%;
+  padding: var(--space-1) var(--space-2);
+}
+.backtest-desk .backtest-industry-hint { margin: 0; color: var(--text-secondary); }
+.backtest-desk .backtest-field-summary { color: var(--text-secondary); }
+.backtest-desk .backtest-parameter-boundary { margin: 0; padding-top: var(--space-2); }
+
+.backtest-desk .backtest-completed-summary {
+  display: grid;
+  gap: var(--space-2);
+  padding: var(--space-3) 0 0;
+}
+.backtest-desk .backtest-parameter-groups:not([hidden]) + .backtest-completed-summary {
+  margin-top: var(--space-4);
+  border-top: 1px solid var(--line-soft);
+}
+.backtest-completed-summary .workspace-boundary { margin: 0; }
+.backtest-desk .backtest-completed-conditions { gap: var(--space-2) var(--space-6); }
+.backtest-desk .backtest-completed-conditions dd {
+  font-size: var(--fs-body);
+  font-variant-numeric: tabular-nums;
+}
+
+.backtest-desk .backtest-parameter-panel > .backtest-stale-notice { margin-top: var(--space-3); }
+:is(.backtest-parameter-panel, .backtest-result) > .backtest-stale-notice {
+  margin: 0;
+  padding: var(--space-2) var(--space-3);
+  border-radius: var(--radius-sm);
+  background: var(--warning-soft);
+  color: var(--text);
+  font-size: var(--fs-body);
+}
+
+/* Result views also appear inside the research assistant. Use the available panel width. */
+.backtest-result {
+  container: backtest / inline-size;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-2);
+  min-width: 0;
+}
+.backtest-result > [role="tabpanel"] { min-width: 0; }
+.backtest-gate-summary { margin: 0; color: var(--text-secondary); }
+.backtest-result .backtest-result-tabs { margin: 0; border-color: var(--line-soft); }
+.backtest-result-tabs [role="tab"] {
+  padding: var(--space-1) var(--space-3);
+  font-size: var(--fs-body);
+  font-weight: 600;
+}
+.backtest-result-tabs [role="tab"]:hover { color: var(--text); background: var(--surface-2); }
+
+.backtest-overview:not([hidden]) {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  column-gap: var(--space-6);
+}
+.backtest-overview .backtest-primary-chart {
+  min-width: 0;
+  padding: var(--space-3) 0 var(--space-4);
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+}
+
+.backtest-result .equity-chart {
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-4);
+}
+.equity-chart .equity-chart-header {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-2) var(--space-4);
+}
+.equity-chart .equity-chart-header strong { font-size: var(--fs-title); }
+.equity-chart .equity-chart-legend { justify-content: flex-start; }
+.equity-chart .equity-chart-legend span { flex-wrap: wrap; font-size: var(--fs-label); }
+.equity-chart :is(.equity-chart-legend, .equity-chart-tooltip) b {
+  color: var(--text);
+  font: 600 var(--fs-data)/1.4 var(--font-mono);
+}
+.equity-chart :is(.equity-chart-legend, .equity-chart-tooltip) i {
+  width: var(--space-4);
+  height: 0;
+  border-top: 2px solid currentColor;
+  background: transparent;
+}
+.equity-chart :is(.equity-chart-legend, .equity-chart-tooltip) i.is-benchmark {
+  border-top-style: dashed;
+}
+
+.equity-chart-body {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: var(--space-3);
+  margin: var(--space-2) var(--space-2) 0 0;
+}
+.equity-chart-scale {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  margin-block: -0.5em;
+  color: var(--text-secondary);
+  font: var(--fs-caption)/1 var(--font-mono);
+  text-align: right;
+}
+.equity-chart-body .equity-chart-plot {
+  height: clamp(240px, 32vh, 352px);
+  background: transparent;
+}
+.equity-chart-plot .equity-chart-cursor {
+  position: absolute;
+  inset-block: 0;
+  width: 0;
+  border-left: 1px dashed var(--text-secondary);
+  pointer-events: none;
+}
+.equity-chart-cursor i {
+  position: absolute;
+  width: var(--space-3);
+  aspect-ratio: 1;
+  border: 2px solid var(--surface);
+  border-radius: 50%;
+  background: var(--equity-portfolio);
+  transform: translate(-50%, -50%);
+}
+.equity-chart-cursor i.is-benchmark { background: var(--equity-benchmark); }
+.equity-chart-plot .equity-chart-tooltip {
+  --tooltip-width: min(100%, 12em);
+  --tooltip-travel: calc(100% - var(--tooltip-width));
+  width: var(--tooltip-width);
+  min-width: 0;
+  gap: var(--space-2);
+  transform: none;
+  font-size: var(--fs-label);
+  overflow-wrap: anywhere;
+}
+.equity-chart-tooltip > strong { font-family: var(--font-mono); }
+.equity-chart-tooltip > span { gap: var(--space-1); }
+.equity-chart-tooltip b { margin-left: auto; }
+.equity-chart .chart-labels { font-variant-numeric: tabular-nums; }
+
+.backtest-result > .backtest-overview > .metric-strip,
+.backtest-overview .backtest-comparison {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: var(--space-3);
+  min-width: 0;
+  padding: var(--space-3) 0;
+  border: 0;
+  border-top: 1px solid var(--line-soft);
+}
+.backtest-overview .backtest-comparison {
+  grid-column: 1 / -1;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+}
+.backtest-overview .metric-strip .metric,
+.backtest-result .backtest-overview .backtest-comparison > div {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  overflow-wrap: anywhere;
+}
+.backtest-overview .metric:not(.metric-hero) > strong { font-size: var(--fs-title); }
+.backtest-overview .backtest-comparison strong { font-family: var(--font-mono); }
+
+@container backtest (min-width: 832px) {
+  .backtest-overview:has(.backtest-primary-chart) {
+    grid-template-columns: minmax(0, 1fr) minmax(192px, 18%);
+  }
+  .backtest-result .backtest-primary-chart + .metric-strip {
+    grid-template-columns: minmax(0, 1fr);
+    align-content: space-between;
+    margin-block: var(--space-3) var(--space-4);
+    padding: 0 0 0 var(--space-6);
+    border: 0;
+    border-left: 1px solid var(--line-soft);
+  }
+}
+
+.backtest-result .backtest-holdings {
+  grid-column: 1 / -1;
+  padding: var(--space-3) 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  overflow-wrap: anywhere;
+}
+.backtest-overview .backtest-holdings,
+.backtest-holdings + .backtest-holdings { border-top: 1px solid var(--line-soft); }
+.backtest-result .backtest-holdings header { flex-wrap: wrap; margin-bottom: var(--space-2); }
+.backtest-result .backtest-holdings header > span { font-size: var(--fs-body); }
+.backtest-result .symbol-strip { gap: var(--space-2); }
+.backtest-result .symbol-chip { padding: var(--space-1) var(--space-2); color: var(--text); }
+.backtest-result .backtest-fold-row { gap: var(--space-2) var(--space-4); }
+.backtest-result .backtest-gate-status { white-space: nowrap; }
+
+.backtest-result .backtest-volatility { border: 0; padding-top: var(--space-2); }
+.backtest-result .backtest-volatility select { height: auto; min-height: var(--control-height); }
+.backtest-result .volatility-grid { gap: 0 var(--space-4); }
+.backtest-result .volatility-grid > div,
+.backtest-result .volatility-interpretation-grid > div,
+.backtest-result .volatility-interpretation > header span {
+  min-height: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  overflow-wrap: anywhere;
+}
+.backtest-result .volatility-grid > div {
+  grid-template-rows: auto;
+  padding-block: var(--space-3);
+  border-top: 1px solid var(--line-soft);
+}
+.backtest-result .volatility-grid small { display: block; overflow: visible; }
+.backtest-result .volatility-interpretation > header { flex-wrap: wrap; gap: var(--space-1); }
+.backtest-result summary, .backtest-desk .compact-context summary {
+  min-height: var(--control-height);
+  align-content: center;
+}
+
+@container backtest (max-width: 831px) {
+  .backtest-overview .backtest-comparison { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  .backtest-overview .backtest-comparison > div:last-child { grid-column: span 2; }
+}
+@container backtest (max-width: 624px) {
+  .backtest-result > .backtest-overview > .metric-strip,
+  .backtest-overview .backtest-comparison,
+  .backtest-result .volatility-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .backtest-overview .metric-strip > .metric:last-child { grid-column: 1 / -1; }
+  .backtest-overview .metric-strip > .metric:last-child,
+  .backtest-overview .backtest-comparison > div:last-child {
+    display: flex;
+    align-items: baseline;
+    flex-wrap: wrap;
+    gap: var(--space-2);
+  }
+  .backtest-result .backtest-result-tabs { gap: 0; }
+  .backtest-result-tabs [role="tab"] { flex: 1; padding-inline: var(--space-1); }
+  .equity-chart-body .equity-chart-plot { height: clamp(192px, 26vh, 240px); }
+  .equity-chart .equity-chart-legend { gap: var(--space-1) var(--space-3); }
+  .equity-chart .equity-chart-legend span { gap: var(--space-1); }
+  .backtest-result .backtest-fold-row:has(> span:last-child) { grid-template-columns: minmax(0, 1fr); }
+  .backtest-result .backtest-fold-row > span:last-child { display: flex; align-items: baseline; flex-wrap: wrap; gap: var(--space-2); }
+  .backtest-result .backtest-volatility > header,
+  .backtest-result .volatility-interpretation-grid { display: grid; grid-template-columns: minmax(0, 1fr); }
+  .backtest-result .volatility-symbol-control { grid-template-columns: auto minmax(0, 1fr); }
+  .backtest-result .volatility-symbol-control select { min-width: 0; }
+}
+
+@media (max-width: 960px) {
+  .backtest-desk .backtest-parameter-groups { grid-template-columns: minmax(0, 1fr); }
+  .backtest-desk .backtest-portfolio-fields { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .backtest-desk .backtest-field-group + .backtest-field-group {
+    padding-top: var(--space-3);
+    border-top: 1px solid var(--line-soft);
+  }
+}
+@media (max-width: 768px),
+       (orientation: landscape) and (max-height: 560px) and (max-width: 980px),
+       (orientation: landscape) and (max-height: 768px) and (pointer: coarse) {
+  .backtest-desk { padding: var(--space-3); }
+  .backtest-actions button,
+  .backtest-result .backtest-volatility select,
+  .backtest-desk .backtest-field-grid select,
+  .backtest-desk .backtest-field-grid input,
+  .backtest-result-tabs [role="tab"],
+  .backtest-result summary,
+  .backtest-desk .compact-context summary { min-height: var(--touch-primary); }
+  .backtest-desk .source-toggle { min-height: var(--touch-secondary); }
+  .backtest-desk .backtest-completed-conditions {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: var(--space-1) var(--space-2);
+  }
+  .backtest-completed-conditions > div:nth-child(-n + 2) { grid-column: 1 / -1; }
+}
+@media (max-width: 640px) {
+  .backtest-desk .backtest-context-controls { order: 1; width: 100%; }
+  .backtest-desk .backtest-portfolio-fields { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .backtest-portfolio-fields .form-row:last-child { grid-column: 1 / -1; }
+  .backtest-actions button { padding-inline: var(--space-3); }
+}
+@media (max-width: 400px) {
+  .backtest-desk .backtest-date-fields { grid-template-columns: minmax(0, 1fr); }
+  .backtest-actions button { padding-inline: var(--space-2); }
+}
