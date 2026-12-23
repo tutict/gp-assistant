@@ -568,6 +568,53 @@ describe("BacktestPanel interactions", () => {
     expect(renderer.root.findByProps({ id: "btIndustry" }).props.value).toBe("传媒");
   });
 
+  it("applies a second criteria route handoff after the first request was consumed to null", async () => {
+    const consumed: number[] = [];
+    let renderer!: ReactTestRenderer;
+    const firstCriteria = { ...criteria, industry: "银行" };
+    const secondCriteria = { ...criteria, industry: "传媒" };
+
+    await act(async () => {
+      renderer = create(
+        <BacktestPanel
+          criteria={firstCriteria}
+          watchlist={watchlist}
+          preferredSource={{ source: "criteria", requestId: 1, criteriaSnapshot: firstCriteria }}
+          onPreferredSourceConsumed={(id) => consumed.push(id)}
+        />,
+      );
+    });
+    expect(consumed).toEqual([1]);
+    expect(renderer.root.findByProps({ id: "btIndustry" }).props.value).toBe("银行");
+
+    // Parent clears preferredSource to null upon consumption.
+    await act(async () => {
+      renderer.update(
+        <BacktestPanel
+          criteria={firstCriteria}
+          watchlist={watchlist}
+          preferredSource={null}
+          onPreferredSourceConsumed={(id) => consumed.push(id)}
+        />,
+      );
+    });
+
+    // A second handoff arrives on the same persistently mounted BacktestPanel.
+    await act(async () => {
+      renderer.update(
+        <BacktestPanel
+          criteria={secondCriteria}
+          watchlist={watchlist}
+          preferredSource={{ source: "criteria", requestId: 1, criteriaSnapshot: secondCriteria }}
+          onPreferredSourceConsumed={(id) => consumed.push(id)}
+        />,
+      );
+    });
+
+    expect(consumed).toEqual([1, 1]);
+    expect(renderer.root.findByProps({ id: "btIndustry" }).props.value).toBe("传媒");
+  });
+
   it("enters loading immediately and deduplicates repeated clicks", async () => {
     let resolveRequest: (value: BacktestResult) => void = () => undefined;
     postJsonMock.mockReturnValue(new Promise<BacktestResult>((resolve) => {

@@ -2041,12 +2041,9 @@ async function assertNewsPageState(page, device, scenarioName) {
 
   if (scenarioName === "data" || scenarioName === "partial") {
     const brief = page.locator(".research-daily-brief");
-    if (await brief.getAttribute("open") !== null) {
-      throw new Error(`${device.name}/${scenarioName} daily brief should start collapsed`);
-    }
-    const summaryCount = (await brief.locator(".research-brief-summary > strong").innerText()).trim();
-    const detailCounts = await brief.locator(".research-brief-expanded .research-stat > strong").allTextContents();
-    if (summaryCount !== "今日新增 5 条" || detailCounts.join(",") !== "2,2,1") {
+    const summaryCount = (await brief.locator(".research-brief-article-count").innerText()).trim();
+    const detailCounts = await brief.locator(".research-brief-counts .research-stat > strong").allTextContents();
+    if (summaryCount !== "今日新增 5 条" || detailCounts.join(",") !== "5,2,2,1") {
       throw new Error(`${device.name}/${scenarioName} fixture is no longer counted as today: ${JSON.stringify({ summaryCount, detailCounts })}`);
     }
     checks.summaryCount = summaryCount;

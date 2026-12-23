@@ -357,3 +357,46 @@ it("R3 retains the exact operation and queued follow-up when the authority read 
   expect(changed).toHaveBeenLastCalledWith([b]);
   expect(store.getWatchlistPersistenceSnapshot().status).toBe("saved");
 });
+
+it("scopes market watchlist updates so editing one market never deletes the other market", async () => {
+  const hk: WatchlistItem = { code: "00700.HK", name: "Tencent", added_at: "2026-01-03" };
+  const hk2: WatchlistItem = { code: "09988.HK", name: "Alibaba", added_at: "2026-01-04" };
+  const store = await import("./watchlistStore");
+  native.invoke.mockResolvedValueOnce(snapshot([a, hk], 1));
+  const changed = vi.fn();
+  await store.loadPersistentWatchlist([a, hk], changed);
+  native.invoke.mockClear();
+  native.invoke
+    .mockResolvedValueOnce(snapshot([b, a, hk], 2))
+    .mockResolvedValueOnce(snapshot([hk2, hk, b, a], 3))
+    .mockResolvedValueOnce(snapshot([hk2, hk], 4));
+
+  const setCn = store.createPersistentMarketWatchlistSetter(changed, "cn");
+  const setHk = store.createPersistentMarketWatchlistSetter(changed, "hk");
+
+  setCn([b, a]);
+  await tick();
+  expect(native.invoke.mock.calls[0][1].payload.mutation).toEqual({
+    kind: "delta",
+    upserts: [b],
+    removes: [],
+  });
+
+  setHk([hk2, hk]);
+  await tick();
+  expect(native.invoke.mock.calls[1][1].payload.mutation).toEqual({
+    kind: "delta",
+    upserts: [hk2],
+    removes: [],
+  });
+
+  // Clearing CN watchlist only removes CN items and keeps HK intact.
+  setCn([]);
+  await tick();
+  expect(native.invoke.mock.calls[2][1].payload.mutation).toEqual({
+    kind: "delta",
+    upserts: [],
+    removes: [b.code, a.code],
+  });
+  expect(changed).toHaveBeenLastCalledWith([hk2, hk]);
+});

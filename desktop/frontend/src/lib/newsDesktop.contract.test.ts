@@ -1,7 +1,10 @@
 import { describe, expect, it } from "vitest";
 const nodeFs = "node:fs";
 const { readFileSync } = await import(nodeFs);
-const css = readFileSync(new URL("../styles/research.css", import.meta.url), "utf8");
+const css = [
+  readFileSync(new URL("../styles/research.css", import.meta.url), "utf8"),
+  readFileSync(new URL("../styles/news-desk.css", import.meta.url), "utf8"),
+].join("\n");
 const panel = readFileSync(new URL("../components/panels/NewsRagPanel.tsx", import.meta.url), "utf8");
 function lastRule(selector: string) {
   const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -25,7 +28,7 @@ describe("desktop research reading contract", () => {
     expect(lastRule(".research-surface-sheet")).toContain("var(--safe-bottom)");
   });
   it("docks desktop evidence beside the message reader without replacing mobile sheets", () => {
-    expect(lastRule(".research-workspace .research-columns-with-evidence")).toContain("minmax(0, 1fr) 300px");
+    expect(lastRule(".research-workspace .research-columns-with-evidence")).toContain("grid-template-columns: 184px minmax(0, 1fr) 300px");
     expect(lastRule(".research-workspace .research-columns-with-evidence .research-evidence-dock")).toContain("overflow: auto");
     expect(css).toContain(".research-surface-sheet .research-evidence.has-selection");
     expect(panel).toContain('label={citation ? "引用证据检查器" : "研究问答"}');
@@ -36,8 +39,8 @@ describe("desktop research reading contract", () => {
     expect(lastRule(".research-workspace .research-event-list::before")).toContain("content: \"\"");
   });
   it("shows dated four-part brief metrics above the message stream", () => {
-    expect(panel).toContain("<h2>今日摘要</h2>");
-    expect(panel).toContain('research-brief-counts research-brief-inline-counts');
+    expect(panel).toContain('<h2 id="research-daily-brief-title">今日摘要</h2>');
+    expect(panel).toContain("research-brief-inline-counts");
     expect(panel).toContain('className="research-brief-article-count"');
     expect(panel).toContain('className="research-brief-datetime"');
   });

@@ -36,18 +36,78 @@
 .research-workspace .panel-feedback .research-ghost-button { min-height: var(--touch-primary); }
 .research-surface-sheet .research-thread-delete.confirm { min-width: max-content; }
 
+.research-workspace .research-daily-brief {
+  padding: var(--space-3);
+}
+.research-daily-brief-heading {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--space-2);
+  margin-bottom: var(--space-1);
+}
+.research-daily-brief-heading h2 {
+  margin: 0;
+  font-size: var(--fs-label);
+  font-weight: 600;
+  color: var(--text);
+}
+.research-brief-datetime {
+  color: var(--text-tertiary);
+  font-size: var(--fs-caption);
+  font-variant-numeric: tabular-nums;
+}
+.research-brief-article-count {
+  margin-left: auto;
+  color: var(--text);
+  font-size: var(--fs-caption);
+  font-weight: 600;
+  white-space: nowrap;
+}
+.research-workspace .research-daily-brief > p {
+  margin: 0 0 var(--space-2);
+  color: var(--text-secondary);
+  font-size: var(--fs-data);
+  line-height: 1.6;
+}
+.research-brief-stat {
+  color: var(--text-secondary);
+  font-size: var(--fs-caption);
+}
+
 @media (min-width: 1280px) {
+  .research-workspace .research-columns.research-columns-with-evidence:has(.research-evidence.has-selection),
   .research-workspace .research-columns-with-evidence {
-    grid-template-columns: minmax(0, 1fr) 300px;
+    grid-template-columns: 184px minmax(0, 1fr) 300px;
   }
   .research-workspace .research-columns-with-evidence .research-evidence-dock {
     min-width: 0;
     height: 100%;
-    overflow-y: auto;
+    overflow: auto;
     padding: var(--space-4);
     border-left: 1px solid var(--line);
     background: var(--surface);
     scrollbar-gutter: stable;
+  }
+  .research-workspace .research-columns-with-evidence .research-evidence-dock .research-evidence.has-selection {
+    position: static;
+    display: block;
+    width: 100%;
+    height: auto;
+    max-height: none;
+    margin: 0;
+    padding: 0;
+    border: 0;
+    box-shadow: none;
+    background: transparent;
+    overflow: visible;
+    transform: none;
+  }
+  .research-workspace .research-columns-with-evidence .research-evidence-dock .research-sheet-handle {
+    display: none;
+  }
+  .research-workspace .research-columns-with-evidence .research-evidence-dock .research-pane-heading {
+    padding-inline: 0;
   }
   .research-workspace .research-columns-with-evidence .research-evidence-dock .research-evidence-back {
     position: sticky;

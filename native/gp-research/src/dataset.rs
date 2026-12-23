@@ -434,6 +434,8 @@ impl DatasetReader {
                 .as_ref()
                 .and_then(|e| e.deducted_net_profit_growth_rate),
             deducted_net_profit_margin: event.as_ref().and_then(|e| e.deducted_net_profit_margin),
+            institution_buy_ratio: None,
+            institution_sell_ratio: None,
             change_pct: previous_close.map(|p| bar.close / p - 1.0),
             volume: bar.volume,
             amount: bar.amount,
@@ -574,7 +576,7 @@ impl DatasetReader {
             start_date: signal_date,
             end_date: signal_date,
             mode: request.mode.clone(),
-            top_n: request.primary_limit.clamp(1, 50),
+            top_n: request.primary_limit.clamp(1, 100),
             ..Default::default()
         };
         validate_config(&config)?;
@@ -1047,7 +1049,7 @@ pub(crate) fn validate_config(c: &EvaluationConfig) -> ResearchResult<()> {
         || !c.transaction_cost_bps.is_finite()
         || c.transaction_cost_bps < 0.0
         || c.transaction_cost_bps >= 10000.0
-        || !(1..=50).contains(&c.top_n)
+        || !(1..=100).contains(&c.top_n)
         || !matches!(
             c.mode.as_str(),
             "auto" | "range" | "trend" | "defensive" | "transition"

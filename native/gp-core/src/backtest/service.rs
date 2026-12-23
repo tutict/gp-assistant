@@ -10,7 +10,7 @@ use crate::backtest::request::{
     normalize_backtest_source, normalize_rebalance_frequency, sanitize_initial_cash,
     sanitize_transaction_cost_rate, BacktestRequest,
 };
-use crate::backtest::selection::selected_backtest_items;
+use crate::backtest::selection::selected_backtest_items_with_evidence;
 use crate::backtest::simulation::{
     simulate_equal_weight_portfolio, simulate_walk_forward_portfolio,
 };
@@ -71,7 +71,9 @@ fn resolve_backtest_data_requirements(
     let (selected, selection_notes) = if dynamic_mode && source_mode != "watchlist" {
         (Vec::new(), Vec::new())
     } else {
-        selected_backtest_items(&universe, request)
+        selected_backtest_items_with_evidence(&universe, request, |code| {
+            source.get_capital_evidence(code)
+        })
     };
     let symbols: Vec<String> = if dynamic_mode && source_mode != "watchlist" {
         universe.iter().map(|item| item.code.clone()).collect()

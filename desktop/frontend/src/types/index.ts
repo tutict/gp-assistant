@@ -20,6 +20,8 @@ export interface StockItem {
   deducted_net_profit_billion?: number;
   deducted_net_profit_margin?: number;
   deducted_net_profit_growth_rate?: number;
+  institution_buy_ratio?: number | null;
+  institution_sell_ratio?: number | null;
   is_st?: boolean;
   quote_time?: string;
   quote_currency?: string;

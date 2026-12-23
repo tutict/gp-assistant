@@ -202,7 +202,13 @@ export function ScreenPanel({
     customScreen: 0,
     trendScreen: 0,
   });
-  const runInFlightRef = useRef(false);
+  const runInFlightRef = useRef<Record<ScreenMode, boolean>>({
+    screen: false,
+    sectorScreen: false,
+    boardScreen: false,
+    customScreen: false,
+    trendScreen: false,
+  });
   const pendingStableRenderRef = useRef<{ startedAt: number; mode: ScreenMode } | null>(null);
   const [hkRefreshing, setHkRefreshing] = useState(false);
 
@@ -250,10 +256,10 @@ export function ScreenPanel({
   }, [updateRun]);
 
   const run = useCallback(async (override?: ScreenRunOverride) => {
-    if (runInFlightRef.current) return;
-    runInFlightRef.current = true;
-    const runStartedAt = performance.now();
     const requestMode = override?.mode ?? mode;
+    if (runInFlightRef.current[requestMode]) return;
+    runInFlightRef.current[requestMode] = true;
+    const runStartedAt = performance.now();
     const requestCriteria = criteriaForMode(requestMode, override?.criteria ?? criteria);
     const requestTrendStart = override?.trendStart ?? trendStart;
     const requestTrendEnd = override?.trendEnd ?? trendEnd;
@@ -378,7 +384,7 @@ export function ScreenPanel({
         progress: null,
       }));
     } finally {
-      runInFlightRef.current = false;
+      runInFlightRef.current[requestMode] = false;
       if (market === "hk") onMarketDataChanged?.();
       if (requestVersion === requestVersions.current[requestMode] && requestMode === "screen") {
         activeRunIdRef.current = null;

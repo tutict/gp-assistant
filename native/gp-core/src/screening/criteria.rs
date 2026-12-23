@@ -1,7 +1,95 @@
+use crate::capital_evidence::CapitalEvidenceResult;
 use crate::market_data::StockItem;
 use crate::rates::{RateRatio, RateUnit};
 use crate::screening::classification::{industry_matches, market_scope_for_stock};
 use crate::screening::types::ScreenCriteria;
+
+pub(crate) fn institution_buy_ratio_rule_note(
+    with_metrics: usize,
+    universe_len: usize,
+    enabled: bool,
+) -> Option<String> {
+    if enabled && with_metrics < universe_len {
+        Some(format!(
+            "机构净买入规则已启用；当前股票池 {with_metrics}/{universe_len} 只股票带机构买卖数据，缺数据股票按不达标处理。"
+        ))
+    } else {
+        None
+    }
+}
+
+pub(crate) fn stock_has_valid_institution_ratios(stock: &StockItem) -> bool {
+    matches!(
+        (stock.institution_buy_ratio, stock.institution_sell_ratio),
+        (Some(buy), Some(sell)) if buy.is_finite() && sell.is_finite() && buy >= 0.0 && sell >= 0.0
+    )
+}
+
+fn parse_cn_amount(raw: &str) -> Option<f64> {
+    let trimmed = raw.trim().replace(',', "");
+    if trimmed.is_empty() || trimmed == "-" || trimmed == "--" || trimmed == "—" {
+        return None;
+    }
+    let without_yuan = trimmed.strip_suffix('元').unwrap_or(trimmed.as_str()).trim();
+    let (num_part, scale) = if let Some(prefix) = without_yuan.strip_suffix('亿') {
+        (prefix, 1e8_f64)
+    } else if let Some(prefix) = without_yuan.strip_suffix('万') {
+        (prefix, 1e4_f64)
+    } else {
+        (without_yuan, 1.0_f64)
+    };
+    let value = num_part.trim().parse::<f64>().ok()?;
+    let scaled = value * scale;
+    scaled.is_finite().then_some(scaled)
+}
+
+fn institution_evidence_verdict(evidence: &CapitalEvidenceResult) -> Option<bool> {
+    let items = evidence
+        .items
+        .iter()
+        .chain(evidence.sections.iter().flat_map(|section| section.items.iter()));
+    for item in items {
+        if item.category != "institution_lhb" {
+            continue;
+        }
+        if let Some(raw_ratio) = item.metrics.get("机构买卖比") {
+            let trimmed = raw_ratio.trim();
+            if trimmed == "∞" {
+                return Some(true);
+            }
+            if let Ok(ratio) = trimmed.parse::<f64>() {
+                if ratio.is_finite() && ratio >= 0.0 {
+                    return Some(ratio > 1.0);
+                }
+            }
+        }
+        if let (Some(buy), Some(sell)) = (
+            item.metrics.get("机构买入额").and_then(|v| parse_cn_amount(v)),
+            item.metrics.get("机构卖出额").and_then(|v| parse_cn_amount(v)),
+        ) {
+            if buy >= 0.0 && sell >= 0.0 {
+                return Some(buy > sell);
+            }
+        }
+        if let Some(net) = item.metrics.get("机构净买额").and_then(|v| parse_cn_amount(v)) {
+            return Some(net > 0.0);
+        }
+    }
+    None
+}
+
+pub(crate) fn institution_buy_gt_sell_verdict(
+    stock: &StockItem,
+    evidence: Option<&CapitalEvidenceResult>,
+) -> Option<bool> {
+    if let (Some(buy), Some(sell)) = (stock.institution_buy_ratio, stock.institution_sell_ratio) {
+        if buy.is_finite() && sell.is_finite() && buy >= 0.0 && sell >= 0.0 {
+            return Some(buy > sell);
+        }
+        return None;
+    }
+    evidence.and_then(institution_evidence_verdict)
+}
 
 pub(crate) fn deducted_profit_rule_notes(
     universe: &[StockItem],
@@ -62,6 +150,14 @@ fn meets_min_rate(value: Option<f64>, minimum: f64, unit: RateUnit, inclusive: b
 }
 
 pub(crate) fn matches_stock(stock: &StockItem, criteria: &ScreenCriteria) -> Option<Vec<String>> {
+    matches_stock_with_evidence(stock, criteria, None)
+}
+
+pub(crate) fn matches_stock_with_evidence(
+    stock: &StockItem,
+    criteria: &ScreenCriteria,
+    evidence: Option<&CapitalEvidenceResult>,
+) -> Option<Vec<String>> {
     let mut reasons = Vec::new();
     if !stock.price.is_finite() || stock.price <= 0.0 {
         return None;
@@ -165,6 +261,13 @@ pub(crate) fn matches_stock(stock: &StockItem, criteria: &ScreenCriteria) -> Opt
             return None;
         }
         reasons.push("deducted_net_profit_growth_rate_ok".to_string());
+    }
+
+    if criteria.require_institution_buy_ratio_gt_sell_ratio {
+        if institution_buy_gt_sell_verdict(stock, evidence) != Some(true) {
+            return None;
+        }
+        reasons.push("institution_net_buy_ok".to_string());
     }
 
     Some(reasons)

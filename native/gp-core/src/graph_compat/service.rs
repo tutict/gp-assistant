@@ -1,3 +1,4 @@
+use crate::capital_evidence::CapitalEvidenceResult;
 use crate::data_source::{CoreDataSet, MarketDataSource, StaticDataSource};
 use crate::demo_data::MockDataSource;
 use crate::error::CoreResult;
@@ -6,7 +7,7 @@ use crate::graph_compat::types::{
 };
 use crate::market_data::{StockItem, StockRelation};
 use crate::numeric::round6;
-use crate::screening::service::screen_stocks;
+use crate::screening::service::screen_stocks_with_evidence;
 use crate::screening::types::SelectionExplanation;
 
 pub fn graph_screen_with_mock(request: &GraphScreenRequest) -> GraphScreenResult {
@@ -27,7 +28,12 @@ pub fn graph_screen_with_source(
 ) -> CoreResult<GraphScreenResult> {
     let universe = source.stocks()?;
     let relations = source.relations()?;
-    Ok(graph_screen_stocks(&universe, &relations, request))
+    Ok(graph_screen_stocks_with_evidence(
+        universe,
+        relations,
+        request,
+        |code| source.get_capital_evidence(code),
+    ))
 }
 
 pub fn graph_screen_stocks(
@@ -35,9 +41,21 @@ pub fn graph_screen_stocks(
     _provider_relations: &[StockRelation],
     request: &GraphScreenRequest,
 ) -> GraphScreenResult {
+    graph_screen_stocks_with_evidence(universe, _provider_relations, request, |_| None)
+}
+
+fn graph_screen_stocks_with_evidence<F>(
+    universe: &[StockItem],
+    _provider_relations: &[StockRelation],
+    request: &GraphScreenRequest,
+    evidence_for: F,
+) -> GraphScreenResult
+where
+    F: FnMut(&str) -> Option<CapitalEvidenceResult>,
+{
     let mut criteria = request.criteria.clone();
     criteria.limit = request.limit.clamp(1, 100);
-    let screen_result = screen_stocks(universe, &criteria);
+    let screen_result = screen_stocks_with_evidence(universe, &criteria, evidence_for);
     let center_context = GraphCenterContext {
         mode: "custom_criteria".to_string(),
         label: "自定义筛选".to_string(),
@@ -64,7 +82,6 @@ pub fn graph_screen_stocks(
             }
         })
         .collect();
-    signals.sort_by(|left, right| right.final_score.total_cmp(&left.final_score));
     signals.truncate(request.limit.clamp(1, 100));
     assign_weights(&mut signals);
 

@@ -693,7 +693,7 @@ export function NewsRagPanel(props: NewsRagPanelProps) {
         {visibleMessages.length > 0 && <section className="research-daily-brief" aria-labelledby="research-daily-brief-title">
           <header className="research-daily-brief-heading">
             <h2 id="research-daily-brief-title">今日摘要</h2>
-            <time dateTime={sentimentCivilDate(Date.now()) || undefined}>{sentimentCivilDate(Date.now()) || "日期未提供"}</time>
+            <time className="research-brief-datetime" dateTime={sentimentCivilDate(Date.now()) || undefined}>{sentimentCivilDate(Date.now()) || "日期未提供"}</time>
             <strong className="research-brief-article-count">今日新增 {todayMessages.length} 条</strong>
           </header>
           <p>{summary}</p>

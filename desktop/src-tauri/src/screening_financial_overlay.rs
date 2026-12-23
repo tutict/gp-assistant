@@ -101,6 +101,8 @@ fn merge_fields(stock: &mut gp_core::StockItem, row: &Map<String, Value>) {
             "deducted_net_profit_growth_rate",
             &mut stock.deducted_net_profit_growth_rate,
         ),
+        ("institution_buy_ratio", &mut stock.institution_buy_ratio),
+        ("institution_sell_ratio", &mut stock.institution_sell_ratio),
         ("latest_eps", &mut stock.latest_eps),
     ] {
         if target.is_none_or(|value| !value.is_finite()) {

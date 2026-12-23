@@ -112,7 +112,10 @@ export function BacktestPanel({ criteria, watchlist, preferredSource, onPreferre
   }, [end, normalizedDateRange.endDate, normalizedDateRange.startDate, setEnd, setStart, start, workspaceStatus.ready]);
 
   useEffect(() => {
-    if (!preferredSource) return;
+    if (!preferredSource) {
+      consumedPreferredRequestIdRef.current = null;
+      return;
+    }
     if (consumedPreferredRequestIdRef.current === preferredSource.requestId) return;
     consumedPreferredRequestIdRef.current = preferredSource.requestId;
     if (preferredSource.requestId === -1) {

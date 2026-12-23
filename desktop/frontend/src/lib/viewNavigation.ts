@@ -19,10 +19,11 @@ export function nextBacktestRouteRequest(
   source: BacktestSource,
   adaptiveScreenSpec?: AdaptiveScreenRequest,
   criteriaSnapshot?: FilterCriteria,
+  lastRequestId = 0,
 ): BacktestRouteRequest {
   return {
     source,
-    requestId: (previous?.requestId ?? 0) + 1,
+    requestId: Math.max(previous?.requestId ?? 0, lastRequestId) + 1,
     ...(adaptiveScreenSpec ? { adaptiveScreenSpec } : {}),
     ...(criteriaSnapshot ? { criteriaSnapshot } : {}),
   };

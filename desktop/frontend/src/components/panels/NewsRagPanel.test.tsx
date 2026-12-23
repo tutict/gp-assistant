@@ -6,7 +6,8 @@ function create(element: ReactElement, options?: Parameters<typeof createRendere
 import { renderToStaticMarkup } from "react-dom/server";
 import { act, create as createRenderer, type ReactTestRenderer } from "react-test-renderer";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { ResearchMessage } from "../../types";
+import type { ResearchCitation, ResearchMessage } from "../../types";
+import { sentimentCivilDate } from "../../lib/sentimentView";
 
 const tauriMocks = vi.hoisted(() => ({
   getJson: vi.fn(),
@@ -1067,7 +1068,7 @@ describe("NewsRagPanel", () => {
   });
 
   it("keeps today's dated brief and four stats visible without a disclosure", async () => {
-    const today = new Date().toISOString().slice(0, 10);
+    const today = sentimentCivilDate(Date.now()) || new Date().toISOString().slice(0, 10);
     const dated: ResearchMessage = { ...message, published_at: `${today}T08:00:00+08:00`, sentiment: "positive" };
     getJson.mockImplementation((path: string) => path.includes("/messages")
       ? Promise.resolve({ items: [dated] })
@@ -1084,8 +1085,12 @@ describe("NewsRagPanel", () => {
     expect(textOf(brief)).toContain("今日摘要");
     expect(textOf(brief)).toContain(today);
     expect(textOf(brief)).toContain("今日新增 1 条");
-    expect(brief.findAllByProps({ className: "research-brief-stat" })).toHaveLength(4);
-    expect(textOf(brief)).toContain("资料文档");
+    expect(
+      brief.findAll(
+        (node) => typeof node.props.className === "string" && node.props.className.split(/\s+/).includes("research-brief-stat"),
+      ),
+    ).toHaveLength(4);
+    expect(textOf(brief)).toContain("待核查");
     expect(textOf(brief)).toContain("利好");
     expect(renderer.root.findAll((node) => node.props.className === "research-daily-brief")).toHaveLength(1);
     await act(async () => { renderer.unmount(); });
@@ -1095,18 +1100,43 @@ describe("NewsRagPanel", () => {
     Object.assign(window, { matchMedia: (query: string) => ({
       matches: query === "(min-width: 1280px)", addEventListener: vi.fn(), removeEventListener: vi.fn(),
     }) });
-    const citation = { citation_id: "C1", title: "直接证据", excerpt: "原文摘录", source_tier: "filing", source_name: "公告" };
-    const item: ResearchMessage = { ...message, answer: undefined, url: "https://example.test/filing",
-      summary: "支持结论 [C1]", citations: [citation] } as ResearchMessage;
+    const citation: ResearchCitation = {
+      citation_id: "C1",
+      document_id: "doc-1",
+      chunk_id: "chunk-1",
+      title: "直接证据",
+      excerpt: "原文摘录",
+      source_tier: "filing",
+      source_name: "公告",
+      lexical_score: 0.9,
+      retrieval_score: 0.9,
+    };
+    const item: ResearchMessage = {
+      ...message,
+      url: "https://example.test/filing",
+      summary: "支持结论 [C1]",
+      citations: [citation],
+    };
     getJson.mockImplementation(async (path: string) => path.includes("/messages") ? { items: [item] }
       : path.includes("/overview") ? { schema_version: 2, document_count: 1, chunk_count: 1,
         unread_count: 0, messages: [item], retrieval: { vector: { ready: false } } } : { items: [] });
     let renderer!: ReactTestRenderer;
     await act(async () => { renderer = create(<NewsRagPanel initialCode="600000.SH" />); });
-    const citationButton = renderer.root.findAllByProps({ className: "research-inline-citation" })[0];
+    const eventButton = renderer.root.find(
+      (node) => node.type === "button" && typeof node.props.className === "string" && node.props.className.split(/\s+/).includes("research-event"),
+    );
+    await act(async () => eventButton.props.onClick());
+    const citationLinks = renderer.root.findByProps({ className: "research-event-citation-links" });
+    const citationButton = citationLinks.findAllByType("button")[0];
     await act(async () => citationButton.props.onClick());
-    expect(renderer.root.findByProps({ className: "research-evidence-dock" }).props.role).toBe("complementary");
-    expect(renderer.root.findByProps({ className: "research-columns-with-evidence" })).toBeTruthy();
+    const dock = renderer.root.findByProps({ className: "research-evidence-dock" });
+    expect(dock.type).toBe("aside");
+    expect(dock.props["aria-label"]).toBe("引用证据检查器");
+    expect(
+      renderer.root.find(
+        (node) => typeof node.props.className === "string" && node.props.className.split(/\s+/).includes("research-columns-with-evidence"),
+      ),
+    ).toBeTruthy();
     expect(renderer.root.findAll((node) => node.props.role === "dialog" && node.props["aria-label"] === "引用证据检查器")).toHaveLength(0);
     await act(async () => renderer.unmount());
   });

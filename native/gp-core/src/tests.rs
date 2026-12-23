@@ -2589,6 +2589,7 @@ fn selected_industry_does_not_match_empty_stock_industry() {
         turnover_rate: None,
         volume_ratio: None,
         quote_time: None,
+        ..StockItem::default()
     }];
 
     let result = screen_stocks(
@@ -2627,6 +2628,7 @@ fn optional_metric_sort_keeps_missing_values_last() {
             turnover_rate: None,
             volume_ratio: None,
             quote_time: None,
+            ..StockItem::default()
         },
         StockItem {
             code: "600000.SH".to_string(),
@@ -2650,6 +2652,7 @@ fn optional_metric_sort_keeps_missing_values_last() {
             turnover_rate: None,
             volume_ratio: None,
             quote_time: None,
+            ..StockItem::default()
         },
         StockItem {
             code: "600036.SH".to_string(),
@@ -2673,6 +2676,7 @@ fn optional_metric_sort_keeps_missing_values_last() {
             turnover_rate: None,
             volume_ratio: None,
             quote_time: None,
+            ..StockItem::default()
         },
     ];
 
@@ -3936,5 +3940,412 @@ fn benchmark_screen_stocks_8000_universe() {
     assert!(
         average < std::time::Duration::from_millis(500),
         "8,000-stock screening regression: average {average:?}"
+    );
+}
+
+#[test]
+fn institution_buy_ratio_filter_rejects_missing_or_non_net_buy_and_matches_evidence() {
+    let criteria: ScreenCriteria = serde_json::from_value(serde_json::json!({
+        "require_institution_buy_ratio_gt_sell_ratio": true,
+        "limit": 20
+    }))
+    .expect("criteria with require_institution_buy_ratio_gt_sell_ratio should deserialize");
+
+    let net_buy = StockItem {
+        code: "600001.SH".to_string(),
+        name: "净买入".to_string(),
+        industry: "银行".to_string(),
+        price: 12.0,
+        pe: Some(10.0),
+        pb: Some(1.0),
+        roe: Some(0.15),
+        market_cap_billion: Some(80.0),
+        ..StockItem::default()
+    };
+    let net_sell = StockItem {
+        code: "600002.SH".to_string(),
+        name: "净卖出".to_string(),
+        industry: "银行".to_string(),
+        price: 12.0,
+        pe: Some(10.0),
+        pb: Some(1.0),
+        roe: Some(0.15),
+        market_cap_billion: Some(80.0),
+        ..StockItem::default()
+    };
+    let missing = StockItem {
+        code: "600003.SH".to_string(),
+        name: "无机构数据".to_string(),
+        industry: "银行".to_string(),
+        price: 12.0,
+        pe: Some(10.0),
+        pb: Some(1.0),
+        roe: Some(0.15),
+        market_cap_billion: Some(80.0),
+        ..StockItem::default()
+    };
+
+    let mut capital_evidence = HashMap::new();
+    capital_evidence.insert(
+        "600001.SH".to_string(),
+        serde_json::from_value(serde_json::json!({
+            "stock_code": "600001.SH",
+            "generated_at": "2026-07-01T00:00:00Z",
+            "items": [{
+                "category": "institution_lhb",
+                "source": "东方财富龙虎榜机构统计",
+                "title": "东方财富龙虎榜机构席位",
+                "date": "2026-07-01",
+                "metrics": {
+                    "机构买入额": "2000.00万元",
+                    "机构卖出额": "800.00万元",
+                    "机构净买额": "+1200.00万元",
+                    "机构买卖比": "-"
+                }
+            }]
+        }))
+        .unwrap(),
+    );
+    capital_evidence.insert(
+        "600002.SH".to_string(),
+        serde_json::from_value(serde_json::json!({
+            "stock_code": "600002.SH",
+            "generated_at": "2026-07-01T00:00:00Z",
+            "items": [{
+                "category": "institution_lhb",
+                "source": "东方财富龙虎榜机构统计",
+                "title": "东方财富龙虎榜机构席位",
+                "date": "2026-07-01",
+                "metrics": {
+                    "机构买入额": "500.00万",
+                    "机构卖出额": "1500.00万",
+                    "机构净买额": "-1000.00万",
+                    "机构买卖比": "0.333"
+                }
+            }]
+        }))
+        .unwrap(),
+    );
+
+    let data = CoreDataSet {
+        stocks: vec![net_buy, net_sell, missing],
+        capital_evidence,
+        ..CoreDataSet::default()
+    };
+    let result = screen_with_data(&data, &criteria).expect("screen_with_data should succeed");
+    let codes: Vec<&str> = result.items.iter().map(|row| row.stock.code.as_str()).collect();
+    assert_eq!(codes, vec!["600001.SH"]);
+    assert!(result.notes.iter().any(|note| note.contains("机构净买入规则已启用")));
+
+    // Direct StockItem ratio fields: only finite buy > sell passes.
+    let direct_universe = vec![
+        StockItem {
+            code: "600011.SH".to_string(),
+            name: "直填净买".to_string(),
+            industry: "银行".to_string(),
+            price: 10.0,
+            institution_buy_ratio: Some(0.18),
+            institution_sell_ratio: Some(0.05),
+            ..StockItem::default()
+        },
+        StockItem {
+            code: "600012.SH".to_string(),
+            name: "直填持平".to_string(),
+            industry: "银行".to_string(),
+            price: 10.0,
+            institution_buy_ratio: Some(0.10),
+            institution_sell_ratio: Some(0.10),
+            ..StockItem::default()
+        },
+        StockItem {
+            code: "600013.SH".to_string(),
+            name: "直填异常".to_string(),
+            industry: "银行".to_string(),
+            price: 10.0,
+            institution_buy_ratio: Some(f64::NAN),
+            institution_sell_ratio: Some(0.05),
+            ..StockItem::default()
+        },
+    ];
+    let direct = screen_stocks(&direct_universe, &criteria);
+    let direct_codes: Vec<&str> = direct.items.iter().map(|row| row.stock.code.as_str()).collect();
+    assert_eq!(direct_codes, vec!["600011.SH"]);
+    assert!(
+        direct.notes.iter().any(|note| note.contains("2/3")),
+        "NaN ratio must not be counted as valid institutional data: {:?}",
+        direct.notes
+    );
+
+    // Backtest candidate_snapshot selection via StaticDataSource also respects capital_evidence.
+    let bt_request = BacktestRequest {
+        criteria: criteria.clone(),
+        source: "criteria".to_string(),
+        strategy_mode: "candidate_snapshot".to_string(),
+        start_date: "20260601".to_string(),
+        end_date: "20260701".to_string(),
+        top_n: 10,
+        ..BacktestRequest::default()
+    };
+    let bt_source = StaticDataSource::new(&data);
+    let bt_symbols = backtest_required_history_symbols(&bt_source, &bt_request)
+        .expect("backtest_required_history_symbols should succeed");
+    assert_eq!(bt_symbols, vec!["600001.SH"]);
+}
+
+#[test]
+fn trend_screen_evaluates_ma120_bearish_stack_and_true_60d_return() {
+    let bullish = StockItem {
+        code: "600101.SH".to_string(),
+        name: "多头趋势".to_string(),
+        industry: "软件开发".to_string(),
+        price: 160.0,
+        pe: Some(18.0),
+        pb: Some(2.0),
+        roe: Some(0.18),
+        market_cap_billion: Some(60.0),
+        ..StockItem::default()
+    };
+    let bearish = StockItem {
+        code: "600102.SH".to_string(),
+        name: "空头均线".to_string(),
+        industry: "软件开发".to_string(),
+        price: 60.0,
+        pe: Some(18.0),
+        pb: Some(2.0),
+        roe: Some(0.18),
+        market_cap_billion: Some(60.0),
+        ..StockItem::default()
+    };
+
+    let start = chrono::NaiveDate::from_ymd_opt(2025, 1, 2).unwrap();
+    let mut bull_bars = Vec::new();
+    let mut bear_bars = Vec::new();
+    for day in 0..130_i64 {
+        let date = (start + chrono::Duration::days(day)).format("%Y%m%d").to_string();
+        let bull_close = 80.0 + day as f64 * 0.6;
+        bull_bars.push(HistoryBar {
+            date: date.clone(),
+            open: Some(bull_close - 0.3),
+            high: Some(bull_close + 0.5),
+            low: Some(bull_close - 0.5),
+            close: bull_close,
+            volume: Some(1_000_000.0),
+            capital: None,
+        });
+        // Steady decline from 180 down to ~51 => MA20 < MA60 < MA120
+        let bear_close = 180.0 - day as f64 * 1.0;
+        bear_bars.push(HistoryBar {
+            date,
+            open: Some(bear_close + 0.3),
+            high: Some(bear_close + 0.5),
+            low: Some(bear_close - 0.5),
+            close: bear_close,
+            volume: Some(1_000_000.0),
+            capital: None,
+        });
+    }
+    let mut histories = HashMap::new();
+    histories.insert("600101.SH".to_string(), bull_bars);
+    histories.insert("600102.SH".to_string(), bear_bars);
+    let data = CoreDataSet {
+        stocks: vec![bullish, bearish],
+        histories,
+        ..CoreDataSet::default()
+    };
+    let request = TrendScreenRequest {
+        criteria: ScreenCriteria::default(),
+        // Simulate the default ~90-day UI window while full history exists in cache.
+        start_date: "20250215".to_string(),
+        end_date: "20250511".to_string(),
+        limit: 10,
+    };
+    let result = trend_screen_with_data(&data, &request).expect("trend screen should run");
+    let codes: Vec<&str> = result.items.iter().map(|row| row.stock.code.as_str()).collect();
+    assert_eq!(
+        codes,
+        vec!["600101.SH"],
+        "bearish MA20 < MA60 < MA120 stock must be excluded by bearish_long_ma_stack even under a 90-day UI window"
+    );
+
+    // Two bullish stocks with identical final 21 bars (identical ret20) but different 60-day returns
+    // must receive different technical scores once >= 61 bars are preserved.
+    let mut flat_prior = Vec::new();
+    let mut strong_prior = Vec::new();
+    for day in 0..120_i64 {
+        let date = (start + chrono::Duration::days(day)).format("%Y%m%d").to_string();
+        let tail = if day >= 99 {
+            100.0 + (day - 99) as f64 * 0.5
+        } else {
+            100.0
+        };
+        let strong = if day >= 99 {
+            100.0 + (day - 99) as f64 * 0.5
+        } else {
+            70.0 + day as f64 * (30.0 / 99.0)
+        };
+        flat_prior.push(HistoryBar {
+            date: date.clone(),
+            open: Some(tail - 0.2),
+            high: Some(tail + 0.4),
+            low: Some(tail - 0.4),
+            close: tail,
+            volume: Some(1_000_000.0),
+            capital: None,
+        });
+        strong_prior.push(HistoryBar {
+            date,
+            open: Some(strong - 0.2),
+            high: Some(strong + 0.4),
+            low: Some(strong - 0.4),
+            close: strong,
+            volume: Some(1_000_000.0),
+            capital: None,
+        });
+    }
+    let mut ret60_histories = HashMap::new();
+    ret60_histories.insert("600103.SH".to_string(), flat_prior);
+    ret60_histories.insert("600104.SH".to_string(), strong_prior);
+    let make_stock = |code: &str| StockItem {
+        code: code.to_string(),
+        name: code.to_string(),
+        industry: "软件开发".to_string(),
+        price: 110.0,
+        pe: Some(18.0),
+        pb: Some(2.0),
+        roe: Some(0.18),
+        market_cap_billion: Some(60.0),
+        ..StockItem::default()
+    };
+    let ret60_data = CoreDataSet {
+        stocks: vec![make_stock("600103.SH"), make_stock("600104.SH")],
+        histories: ret60_histories,
+        ..CoreDataSet::default()
+    };
+    let ret60_res = trend_screen_with_data(&ret60_data, &request).expect("ret60 trend screen");
+    let score_by_code: HashMap<&str, f64> = ret60_res
+        .items
+        .iter()
+        .map(|item| (item.stock.code.as_str(), item.signal.technical_score.unwrap_or(0.0)))
+        .collect();
+    assert!(
+        score_by_code["600104.SH"] > score_by_code["600103.SH"],
+        "stock with stronger 60d return should outscore stock with identical 20d return: {:?}",
+        score_by_code
+    );
+}
+
+#[test]
+fn adaptive_screen_honors_primary_limit_up_to_100() {
+    let mut stocks = Vec::new();
+    let mut histories = HashMap::new();
+    let start = chrono::NaiveDate::from_ymd_opt(2025, 1, 2).unwrap();
+    let mut bench_bars = Vec::new();
+    for day in 0..125_i64 {
+        let date = (start + chrono::Duration::days(day)).format("%Y%m%d").to_string();
+        let close = 3000.0 + day as f64 * 3.0;
+        bench_bars.push(HistoryBar {
+            date,
+            open: Some(close - 2.0),
+            high: Some(close + 5.0),
+            low: Some(close - 5.0),
+            close,
+            volume: Some(10_000_000.0),
+            capital: None,
+        });
+    }
+    let mut benchmarks = HashMap::new();
+    benchmarks.insert("000300.SH".to_string(), bench_bars.clone());
+    benchmarks.insert("000905.SH".to_string(), bench_bars.clone());
+    benchmarks.insert("399006.SZ".to_string(), bench_bars);
+
+    for idx in 0..120_usize {
+        let code = format!("{:06}.SZ", 100001 + idx);
+        let mut stock = adaptive_stock(idx);
+        stock.code = code.clone();
+        stock.industry = format!("行业{:02}", idx % 40);
+        stock.quote_time = Some("2025-05-06".to_string());
+        stocks.push(stock);
+
+        let mut bars = Vec::new();
+        for day in 0..125_i64 {
+            let date = (start + chrono::Duration::days(day)).format("%Y%m%d").to_string();
+            let close = 20.0 + (idx % 10) as f64 + day as f64 * 0.1;
+            bars.push(HistoryBar {
+                date,
+                open: Some(close - 0.1),
+                high: Some(close + 0.3),
+                low: Some(close - 0.3),
+                close,
+                volume: Some(1_000_000.0 + idx as f64 * 1_000.0),
+                capital: None,
+            });
+        }
+        histories.insert(code, bars);
+    }
+
+    let request = AdaptiveScreenRequest {
+        criteria: ScreenCriteria::default(),
+        mode: "trend".to_string(),
+        horizon: "swing_10_30d".to_string(),
+        primary_limit: 100,
+        exploration_limit: 0,
+        run_id: None,
+        as_of_date: Some("20250506".to_string()),
+    };
+    let result = adaptive_screen_stocks(&stocks, &histories, &benchmarks, &[], &request)
+        .expect("adaptive screen with primary_limit=100 should succeed");
+    assert_eq!(result.items.len(), 100);
+
+    let mid_request = AdaptiveScreenRequest {
+        primary_limit: 55,
+        ..request
+    };
+    let mid_result = adaptive_screen_stocks(&stocks, &histories, &benchmarks, &[], &mid_request)
+        .expect("adaptive screen with primary_limit=55 should keep pool_limit >= 80");
+    assert_eq!(mid_result.items.len(), 55);
+}
+
+#[test]
+fn custom_graph_screen_preserves_requested_sort_field_and_direction() {
+    let low_pe_low_score = StockItem {
+        code: "600201.SH".to_string(),
+        name: "低PE".to_string(),
+        industry: "银行".to_string(),
+        price: 10.0,
+        pe: Some(5.0),
+        pb: Some(3.0),
+        roe: Some(0.05),
+        market_cap_billion: Some(30.0),
+        change_pct: Some(-2.0),
+        ..StockItem::default()
+    };
+    let high_pe_high_score = StockItem {
+        code: "600202.SH".to_string(),
+        name: "高PE高分".to_string(),
+        industry: "半导体".to_string(),
+        price: 80.0,
+        pe: Some(45.0),
+        pb: Some(1.2),
+        roe: Some(0.35),
+        market_cap_billion: Some(300.0),
+        change_pct: Some(5.0),
+        ..StockItem::default()
+    };
+    let request = GraphScreenRequest {
+        criteria: ScreenCriteria {
+            sort_by: "pe".to_string(),
+            sort_dir: "asc".to_string(),
+            limit: 10,
+            ..ScreenCriteria::default()
+        },
+        limit: 10,
+        ..GraphScreenRequest::default()
+    };
+    let result = graph_screen_stocks(&[high_pe_high_score, low_pe_low_score], &[], &request);
+    let codes: Vec<&str> = result.items.iter().map(|item| item.stock.code.as_str()).collect();
+    assert_eq!(
+        codes,
+        vec!["600201.SH", "600202.SH"],
+        "custom screen should preserve pe ascending order instead of re-sorting by score"
     );
 }

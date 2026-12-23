@@ -1113,8 +1113,8 @@ pub fn adaptive_scoring_features(
     if request.horizon != default_horizon() {
         return Err(CoreError::new("仅支持 swing_10_30d 选股周期"));
     }
-    let primary_limit = request.primary_limit.clamp(1, 50);
-    let pool_limit = 80;
+    let primary_limit = request.primary_limit.clamp(1, 100);
+    let pool_limit = ((primary_limit * 4) / 3).clamp(80, 200);
     let staged = stage_one_candidates(universe, &request.criteria, pool_limit);
     if staged.is_empty() {
         return Err(CoreError::new("没有股票通过基础财务与有效报价过滤"));
@@ -1191,7 +1191,7 @@ pub fn adaptive_screen_stocks_with_parameters(
     parameters: &ScoringParameters,
 ) -> CoreResult<AdaptiveScreenResult> {
     validate_scoring_parameters(parameters)?;
-    let primary_limit = request.primary_limit.clamp(1, 50);
+    let primary_limit = request.primary_limit.clamp(1, 100);
     let exploration_limit = request.exploration_limit.min(50);
     let AdaptiveFeatureSet {
         market_regime,
