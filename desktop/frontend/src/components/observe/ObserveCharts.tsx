@@ -109,6 +109,7 @@ function KlineWorkspace({ dailyBars, market }: { dailyBars: KlineBar[]; market: 
   useEffect(() => {
     if (!isFullscreen) return;
     document.documentElement.classList.add("observe-chart-fullscreen");
+    document.documentElement.classList.add("kline-mobile-fullscreen");
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape" && !document.fullscreenElement) {
         setIsFullscreen(false);
@@ -119,6 +120,7 @@ function KlineWorkspace({ dailyBars, market }: { dailyBars: KlineBar[]; market: 
     return () => {
       window.removeEventListener("keydown", handleKeyDown);
       document.documentElement.classList.remove("observe-chart-fullscreen");
+      document.documentElement.classList.remove("kline-mobile-fullscreen");
     };
   }, [isFullscreen]);
 

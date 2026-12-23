@@ -216,6 +216,142 @@ fn adaptive_fixture(
 }
 
 #[test]
+fn adaptive_features_ignore_stock_and_benchmark_bars_after_as_of_date() {
+    let (stocks, mut histories, mut benchmarks) = adaptive_fixture(0.0);
+    let start = NaiveDate::from_ymd_opt(2026, 1, 1).unwrap();
+    for bars in histories.values_mut().chain(benchmarks.values_mut()) {
+        for (index, bar) in bars.iter_mut().enumerate() {
+            bar.date = start
+                .checked_add_days(Days::new(index as u64))
+                .unwrap()
+                .format("%Y-%m-%d")
+                .to_string();
+        }
+    }
+    let as_of = start
+        .checked_add_days(Days::new(89))
+        .unwrap()
+        .format("%Y-%m-%d")
+        .to_string();
+    let request = AdaptiveScreenRequest {
+        mode: "range".into(),
+        primary_limit: 3,
+        as_of_date: Some(as_of),
+        ..AdaptiveScreenRequest::default()
+    };
+    let baseline = adaptive_scoring_features(&stocks, &histories, &benchmarks, &request)
+        .expect("baseline PIT feature set should be valid");
+
+    let add_future_bars = |series: &mut HashMap<String, Vec<HistoryBar>>| {
+        for bars in series.values_mut() {
+            let last_close = bars.last().unwrap().close;
+            for index in 0..20 {
+                let close = last_close + (index + 1) as f64;
+                bars.push(HistoryBar {
+                    date: start
+                        .checked_add_days(Days::new(90 + index as u64))
+                        .unwrap()
+                        .format("%Y-%m-%d")
+                        .to_string(),
+                    open: Some(close),
+                    high: Some(close + 0.2),
+                    low: Some(close - 0.2),
+                    close,
+                    volume: Some(1_000_000.0),
+                    capital: None,
+                });
+            }
+        }
+    };
+    add_future_bars(&mut histories);
+    add_future_bars(&mut benchmarks);
+    let with_future_bars = adaptive_scoring_features(&stocks, &histories, &benchmarks, &request)
+        .expect("future history must not invalidate the as-of feature set");
+
+    let candidate_features = |features: &AdaptiveFeatureSet| {
+        features
+            .candidates
+            .iter()
+            .map(|row| {
+                (
+                    row.stock.code.clone(),
+                    row.raw_return_20,
+                    row.factors.clone(),
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        candidate_features(&baseline),
+        candidate_features(&with_future_bars),
+        "future stock bars changed PIT candidate features"
+    );
+    let regime_evidence = |features: &AdaptiveFeatureSet| {
+        features
+            .market_regime
+            .evidence
+            .iter()
+            .map(|item| (item.key.clone(), item.value))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        regime_evidence(&baseline),
+        regime_evidence(&with_future_bars),
+        "future benchmark bars changed PIT regime evidence"
+    );
+}
+
+#[test]
+fn adaptive_features_are_invariant_to_history_input_order() {
+    let (stocks, mut histories, mut benchmarks) = adaptive_fixture(0.0);
+    let start = NaiveDate::from_ymd_opt(2026, 1, 1).unwrap();
+    for bars in histories.values_mut().chain(benchmarks.values_mut()) {
+        for (index, bar) in bars.iter_mut().enumerate() {
+            bar.date = start
+                .checked_add_days(Days::new(index as u64))
+                .unwrap()
+                .format("%Y-%m-%d")
+                .to_string();
+        }
+    }
+    let request = AdaptiveScreenRequest {
+        mode: "range".into(),
+        primary_limit: 3,
+        ..AdaptiveScreenRequest::default()
+    };
+    let ordered = adaptive_scoring_features(&stocks, &histories, &benchmarks, &request)
+        .expect("ordered histories should be valid");
+    for bars in histories.values_mut().chain(benchmarks.values_mut()) {
+        bars.reverse();
+    }
+    let reversed = adaptive_scoring_features(&stocks, &histories, &benchmarks, &request)
+        .expect("reversed histories should be valid");
+
+    let candidate_features = |features: &AdaptiveFeatureSet| {
+        features
+            .candidates
+            .iter()
+            .map(|row| {
+                (
+                    row.stock.code.clone(),
+                    row.raw_return_20,
+                    row.factors.clone(),
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        candidate_features(&ordered),
+        candidate_features(&reversed),
+        "candidate features must use chronological history order"
+    );
+    assert_eq!(
+        ordered.market_regime.detected, reversed.market_regime.detected,
+        "regime detection must use chronological benchmark history order"
+    );
+}
+
+#[test]
 fn adaptive_auto_ignores_benchmark_history_before_the_120_bar_window() {
     let (stocks, histories, _) = adaptive_fixture(0.0);
     let tail = (0..120)

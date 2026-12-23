@@ -171,8 +171,10 @@ describe("observation interaction computation", () => {
     await act(async () => root.findByProps({ role: "tab", children: "周K" }).props.onClick());
     await act(async () => root.findByProps({ "aria-label": "全屏" }).props.onClick());
     expect(root.findByProps({ "aria-label": "退出全屏" }).props["aria-pressed"]).toBe(true);
+    expect(document.documentElement.classList.add).toHaveBeenCalledWith("kline-mobile-fullscreen");
     expect(document.documentElement.classList.add).toHaveBeenCalledWith("observe-chart-fullscreen");
     await act(async () => root.findByProps({ "aria-label": "退出全屏" }).props.onClick());
+    expect(document.documentElement.classList.remove).toHaveBeenCalledWith("kline-mobile-fullscreen");
     expect(document.documentElement.classList.remove).toHaveBeenCalledWith("observe-chart-fullscreen");
     expect(root.findByProps({ role: "tab", children: "周K" }).props["aria-selected"]).toBe(true);
   });

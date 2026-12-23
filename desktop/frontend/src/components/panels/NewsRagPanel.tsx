@@ -19,6 +19,7 @@ import { LlmSettingsPanel } from "./LlmSettingsPanel";
 import { PanelFeedback } from "../ui/PanelFeedback";
 import { useMobileComposer } from "../../hooks/useMobileComposer";
 import { useNewsMobile, useReadingScroll } from "./useNewsDesk";
+import { useMediaQuery } from "../../hooks/useMediaQuery";
 import { Sheet } from "../ui/Sheet";
 import { ResearchMore } from "./ResearchMore";
 import { StockCodeInput } from "../StockCodeInput";
@@ -92,6 +93,7 @@ export function NewsRagPanel(props: NewsRagPanelProps) {
   const [dataStatusOpen, setDataStatusOpen] = useState(false);
   const [modelOpenRequest, setModelOpenRequest] = useState(0);
   const modelReturnFocusRef = useRef<HTMLElement | null>(null);
+  const desktopEvidenceDock = useMediaQuery("(min-width: 1280px)") && !mobile && !questionsOpen;
   const [search, setSearch] = useState(code);
   const questionSurfaceRef = useRef<HTMLDivElement>(null);
   const questionPositionRef = useRef({ scroll: 0, start: 0, end: 0 });
@@ -408,6 +410,8 @@ export function NewsRagPanel(props: NewsRagPanelProps) {
       questionInputRef.current?.setSelectionRange?.(position.start, position.end);
       if (questionSurfaceRef.current) questionSurfaceRef.current.scrollTop = position.scroll;
       citationOriginRef.current?.focus?.({ preventScroll: true });
+    } else {
+      citationOriginRef.current?.focus?.({ preventScroll: true });
     }
     citationOriginRef.current = null;
   }, [active, citation, questionsOpen, questionInputRef]);
@@ -668,7 +672,7 @@ export function NewsRagPanel(props: NewsRagPanelProps) {
       action={refreshNotice.status === "failed" || refreshNotice.status === "partial" ? <button type="button" className="research-ghost-button"
         disabled={refreshing} onClick={() => void refresh()}>重试更新</button> : undefined} />}
 
-    <div className="research-columns">
+    <div className={desktopEvidenceDock && citation ? "research-columns research-columns-with-evidence" : "research-columns"}>
       <ResearchSurfaceSheet active={mobile} open={active && inboxOpen} close={()=>setInboxOpen(false)} label="自选股收件箱">
       <InboxPanel code={code} setCode={(next) => { selectCode(next); setInboxOpen(false); }}
         watchlist={watchlist} unreadByStock={overview?.unread_by_stock || {}}
@@ -686,11 +690,21 @@ export function NewsRagPanel(props: NewsRagPanelProps) {
           <button type="button" className="research-ghost-button" aria-label="打开研究问答" aria-expanded={questionsOpen}
             onClick={() => { setInboxOpen(false); setQuestionsOpen(true); }}><MessageSquareText size={16} aria-hidden="true" />研究问答</button>
         </div>
-        {visibleMessages.length > 0 && <details className="research-daily-brief">
-          <summary className="research-brief-summary"><span>{summary}</span><strong>今日新增 {todayMessages.length} 条</strong><ChevronRight className="research-brief-chevron" size={16} aria-hidden="true" /></summary>
-          <div className="research-brief-expanded"><ResearchBriefCounts positive={grouped.positive.length} negative={grouped.negative.length} uncertain={grouped.uncertain.length} />
-          </div>
-        </details>}
+        {visibleMessages.length > 0 && <section className="research-daily-brief" aria-labelledby="research-daily-brief-title">
+          <header className="research-daily-brief-heading">
+            <h2 id="research-daily-brief-title">今日摘要</h2>
+            <time dateTime={sentimentCivilDate(Date.now()) || undefined}>{sentimentCivilDate(Date.now()) || "日期未提供"}</time>
+            <strong className="research-brief-article-count">今日新增 {todayMessages.length} 条</strong>
+          </header>
+          <p>{summary}</p>
+          <ResearchBriefCounts
+            positive={grouped.positive.length}
+            negative={grouped.negative.length}
+            uncertain={grouped.uncertain.length}
+            inline
+            showTotal
+          />
+        </section>}
 
         <section className="research-event-section">
           <div className="research-section-heading"><div><span>消息</span></div><div className="research-heading-actions">
@@ -722,7 +736,7 @@ export function NewsRagPanel(props: NewsRagPanelProps) {
         </div>
       </main>
 
-      <Sheet open={active && (questionsOpen || Boolean(citation))} onClose={citation ? closeCitation : closeQuestions}
+      <Sheet open={active && (questionsOpen || (Boolean(citation) && !desktopEvidenceDock))} onClose={citation ? closeCitation : closeQuestions}
         label={citation ? "引用证据检查器" : "研究问答"} className="research-surface-sheet" backdropClassName="research-surface-backdrop">
         {questionsOpen && <div className="research-question-surface" hidden={Boolean(citation)} ref={questionSurfaceRef}
           onScroll={() => { if (!citation) rememberQuestions(); }}>
@@ -767,13 +781,23 @@ export function NewsRagPanel(props: NewsRagPanelProps) {
         </form>
 
         </div>}
-        {citation && <div className="research-evidence-surface" ref={evidenceSurfaceRef}>
+        {citation && !desktopEvidenceDock && <div className="research-evidence-surface" ref={evidenceSurfaceRef}>
           <button type="button" className="research-ghost-button research-evidence-back" aria-label={questionsOpen ? "返回研究问答" : "返回消息"} onClick={closeCitation}><ChevronLeft size={16} />{questionsOpen ? "返回研究问答" : "返回消息"}</button>
           <EvidencePanel citation={citation} citationIndex={citationPointer}
             citationCount={citationStack.length} onPrevious={() => setCitationPointer((value) => Math.max(0, value - 1))}
             onNext={() => setCitationPointer((value) => Math.min(citationStack.length - 1, value + 1))} close={closeCitation} />
         </div>}
       </Sheet>
+      {citation && desktopEvidenceDock && (
+        <aside className="research-evidence-dock" aria-label="引用证据检查器" ref={evidenceSurfaceRef}>
+          <button type="button" className="research-ghost-button research-evidence-back" aria-label="返回消息" onClick={closeCitation}>
+            <ChevronLeft size={16} />返回消息
+          </button>
+          <EvidencePanel citation={citation} citationIndex={citationPointer}
+            citationCount={citationStack.length} onPrevious={() => setCitationPointer((value) => Math.max(0, value - 1))}
+            onNext={() => setCitationPointer((value) => Math.min(citationStack.length - 1, value + 1))} close={closeCitation} />
+        </aside>
+      )}
     </div>
 
     <Sheet open={active && dataStatusOpen} onClose={() => setDataStatusOpen(false)} label="研究数据状态" className="research-surface-sheet" backdropClassName="research-surface-backdrop">
@@ -879,14 +903,16 @@ function ResearchBriefCounts(props: {
   negative: number;
   uncertain: number;
   inline?: boolean;
+  showTotal?: boolean;
 }) {
   const hasBriefStats = props.positive > 0 || props.negative > 0
     || props.uncertain > 0;
-  if (!hasBriefStats) return null;
+  if (!hasBriefStats && !props.showTotal) return null;
   return <span className={`research-brief-counts${props.inline ? " research-brief-inline-counts" : ""}`}>
-    <span className="research-stat positive"><span>利好</span><strong>{props.positive}</strong></span>
-    <span className="research-stat negative"><span>利空</span><strong>{props.negative}</strong></span>
-    <span className="research-stat"><span>待核查</span><strong>{props.uncertain}</strong></span>
+    {props.showTotal && <span className="research-stat research-brief-stat"><span>今日新增</span><strong>{props.positive + props.negative + props.uncertain}</strong></span>}
+    <span className="research-stat positive research-brief-stat"><span>利好</span><strong>{props.positive}</strong></span>
+    <span className="research-stat negative research-brief-stat"><span>利空</span><strong>{props.negative}</strong></span>
+    <span className="research-stat research-brief-stat"><span>待核查</span><strong>{props.uncertain}</strong></span>
   </span>;
 }
 

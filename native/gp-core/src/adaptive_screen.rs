@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use serde::{Deserialize, Serialize};
@@ -356,7 +357,10 @@ fn detect_regime(
 ) -> CoreResult<AdaptiveMarketRegime> {
     let stats = benchmarks
         .values()
-        .filter_map(|bars| benchmark_stats(bars))
+        .filter_map(|bars| {
+            let bars = bars_through_as_of(bars, request.as_of_date.as_deref());
+            benchmark_stats(&bars)
+        })
         .collect::<Vec<_>>();
     let requested = 3;
     let requested_mode = normalize_mode(&request.mode);
@@ -576,6 +580,45 @@ fn compact_date_key(value: &str) -> Option<String> {
         .filter(|character| character.is_ascii_digit())
         .collect::<String>();
     (digits.len() >= 8).then(|| digits[..8].to_string())
+}
+
+fn bars_through_as_of<'a>(
+    bars: &'a [HistoryBar],
+    as_of_date: Option<&str>,
+) -> Cow<'a, [HistoryBar]> {
+    if let Some(as_of_date) = as_of_date {
+        let Some(as_of_key) = compact_date_key(as_of_date) else {
+            return Cow::Owned(Vec::new());
+        };
+        let mut normalized = bars
+            .iter()
+            .filter(|bar| compact_date_key(&bar.date).is_some_and(|date| date <= as_of_key))
+            .cloned()
+            .collect::<Vec<_>>();
+        normalized.sort_by(|left, right| {
+            compact_date_key(&left.date).cmp(&compact_date_key(&right.date))
+        });
+        return Cow::Owned(normalized);
+    }
+
+    let ordered = bars.windows(2).all(|pair| {
+        match (
+            compact_date_key(&pair[0].date),
+            compact_date_key(&pair[1].date),
+        ) {
+            (Some(left), Some(right)) => left <= right,
+            _ => true,
+        }
+    });
+    if ordered {
+        Cow::Borrowed(bars)
+    } else {
+        let mut normalized = bars.to_vec();
+        normalized.sort_by(|left, right| {
+            compact_date_key(&left.date).cmp(&compact_date_key(&right.date))
+        });
+        Cow::Owned(normalized)
+    }
 }
 
 fn market_breadth(universe: &[StockItem], as_of_date: Option<&str>) -> Option<MarketBreadth> {
@@ -1079,12 +1122,16 @@ pub fn adaptive_scoring_features(
 
     let mut usable = Vec::new();
     for stock in staged.iter().copied() {
-        let bars =
-            history_for(histories, &stock.code).map(|bars| &bars[bars.len().saturating_sub(120)..]);
-        let Some(factors) = bars.and_then(|bars| technical_factors(stock, bars)) else {
+        let Some(bars) = history_for(histories, &stock.code)
+            .map(|bars| bars_through_as_of(bars, request.as_of_date.as_deref()))
+        else {
             continue;
         };
-        let closes = valid_closes(bars.expect("technical factors require history"));
+        let bars = &bars[bars.len().saturating_sub(120)..];
+        let Some(factors) = technical_factors(stock, bars) else {
+            continue;
+        };
+        let closes = valid_closes(bars);
         let raw_return_20 = closes[closes.len() - 1] / closes[closes.len() - 21] - 1.0;
         validate_factor_vector(&factors)?;
         usable.push(AdaptiveFeatureRow {
