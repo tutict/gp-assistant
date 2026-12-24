@@ -391,7 +391,24 @@ export function AgentPanel({ llmSettings, onLlmSettingsChange, watchlist, onWatc
   }, [failedLedgerDeletionIds, retryingLedgerDeletions]);
 
   const [feedbackNoticeByRun, setFeedbackNoticeByRun] = useState<Record<string, string>>({});
+  const [positiveFeedbackRuns, setPositiveFeedbackRuns] = useState<Record<string, boolean>>({});
+  const [feedbackSubmittingRun, setFeedbackSubmittingRun] = useState<string | null>(null);
   const [correctionDraft, setCorrectionDraft] = useState<{ runId: string; index: number; text: string } | null>(null);
+  const [drawerTab, setDrawerTab] = useState<"runs" | "profile">("runs");
+  const [learningBanner, setLearningBanner] = useState<{ enabled?: boolean; paused?: boolean; versionId?: string | null } | null>(null);
+
+  useEffect(() => {
+    const onLearningChanged = (event: Event) => {
+      const detail = (event as CustomEvent<{ enabled?: boolean; paused?: boolean; versionId?: string | null }>).detail;
+      if (detail && typeof detail === "object") {
+        setLearningBanner((prev) => ({ ...prev, ...detail }));
+      }
+    };
+    window.addEventListener?.("gp:personal-learning-changed", onLearningChanged);
+    return () => {
+      window.removeEventListener?.("gp:personal-learning-changed", onLearningChanged);
+    };
+  }, []);
 
   const submitQuickFeedback = useCallback(async (
     message: ChatMessage,
@@ -399,11 +416,12 @@ export function AgentPanel({ llmSettings, onLlmSettingsChange, watchlist, onWatc
     feedback: "positive" | "correction",
     correctionText?: string,
   ) => {
-    if (!activeConversation || !message.runId) return;
+    if (!activeConversation || !message.runId || feedbackSubmittingRun === message.runId) return;
+    setFeedbackSubmittingRun(message.runId);
     const previous = activeConversation.messages[messageIndex - 1];
     const evidenceRefs = message.result ? extractEvolutionEvidenceIds(message.result) : [];
     try {
-      await recordPersonalLearningFeedback({
+      const res = await recordPersonalLearningFeedback({
         run_id: message.runId,
         conversation_id: activeConversation.id,
         mode: activeConversation.mode,
@@ -413,9 +431,30 @@ export function AgentPanel({ llmSettings, onLlmSettingsChange, watchlist, onWatc
         question: previous?.role === "user" ? previous.content : "",
         evidence_refs: evidenceRefs,
       });
+      if (feedback === "positive") {
+        setPositiveFeedbackRuns((prev) => ({ ...prev, [message.runId!]: true }));
+      }
+      const autoEval = res?.auto_evaluation as {
+        auto_applied?: boolean;
+        gate_passed?: boolean;
+        version_id?: string;
+        gate_reasons?: string[];
+      } | null | undefined;
+      let notice: string;
+      if (autoEval?.auto_applied && autoEval.version_id) {
+        notice = `${feedback === "correction" ? "已记录纠偏" : "已记录正向反馈"}，并自动生效新版本 ${autoEval.version_id}（下一次问答生效）。`;
+        setLearningBanner({ enabled: true, paused: false, versionId: autoEval.version_id });
+      } else if (autoEval && autoEval.gate_passed === false) {
+        const reason = Array.isArray(autoEval.gate_reasons) && autoEval.gate_reasons[0] ? autoEval.gate_reasons[0] : "样本尚未满足切分与验证门槛";
+        notice = `${feedback === "correction" ? "已记录纠偏" : "已记录正向反馈"}，暂未自动生效（${reason}）。`;
+      } else if (autoEval === null) {
+        notice = `${feedback === "correction" ? "已本地记录纠偏" : "已本地记录正向反馈"}；当前未开启或已暂停个人学习，点顶栏「个人学习」开启后生效。`;
+      } else {
+        notice = feedback === "correction" ? "已记录纠偏并纳入个人学习验证。" : "已记录正向反馈，将参与后续验证。";
+      }
       setFeedbackNoticeByRun((prev) => ({
         ...prev,
-        [message.runId!]: feedback === "correction" ? "已记录纠偏并纳入个人学习验证" : "已记录正向反馈",
+        [message.runId!]: notice,
       }));
       if (feedback === "correction") setCorrectionDraft(null);
     } catch (cause) {
@@ -423,8 +462,10 @@ export function AgentPanel({ llmSettings, onLlmSettingsChange, watchlist, onWatc
         ...prev,
         [message.runId!]: cause instanceof Error ? cause.message : String(cause),
       }));
+    } finally {
+      setFeedbackSubmittingRun(null);
     }
-  }, [activeConversation]);
+  }, [activeConversation, feedbackSubmittingRun]);
 
   const openEvolutionReview = useCallback(async (message: ChatMessage, messageIndex: number) => {
     if (!activeConversation || !message.runId || !message.result) return;
@@ -479,14 +520,37 @@ export function AgentPanel({ llmSettings, onLlmSettingsChange, watchlist, onWatc
     }
   }, [onWatchlistChange, watchlist]);
 
+  const effectiveLearningBanner = useMemo(() => {
+    if (learningBanner) return learningBanner;
+    for (let idx = messages.length - 1; idx >= 0; idx--) {
+      const pl = messages[idx]?.result?.harness?.personal_learning;
+      if (pl) {
+        return {
+          enabled: pl.enabled,
+          paused: pl.paused,
+          versionId: pl.applied ? (pl.version_id ?? null) : null,
+        };
+      }
+    }
+    return null;
+  }, [learningBanner, messages]);
   const openRunHistory = useCallback((trigger: HTMLElement) => {
     replayTriggerRef.current = trigger;
+    setDrawerTab("runs");
+    setReplayRunId(undefined);
+    setReplayOpen(true);
+  }, []);
+
+  const openPersonalLearning = useCallback((trigger: HTMLElement) => {
+    replayTriggerRef.current = trigger;
+    setDrawerTab("profile");
     setReplayRunId(undefined);
     setReplayOpen(true);
   }, []);
 
   const openRunReplay = useCallback((runId: string, trigger: HTMLElement) => {
     replayTriggerRef.current = trigger;
+    setDrawerTab("runs");
     setReplayRunId(runId);
     setReplayOpen(true);
   }, []);
@@ -876,10 +940,24 @@ export function AgentPanel({ llmSettings, onLlmSettingsChange, watchlist, onWatc
             className="icon-button agent-thread-history"
             onClick={(event) => openRunHistory(event.currentTarget)}
             aria-label="复盘"
-            title="复盘"
+            title={effectiveLearningBanner?.versionId
+              ? `复盘与研究方法（个人学习生效中：${effectiveLearningBanner.versionId}）`
+              : effectiveLearningBanner?.paused
+                ? "复盘与研究方法（个人学习已暂停）"
+                : effectiveLearningBanner?.enabled
+                  ? "复盘与研究方法（个人学习已开启，待生效）"
+                  : "复盘"}
           >
             <History size={17} aria-hidden="true" />
-            <span>复盘</span>
+            <span>
+              {effectiveLearningBanner?.paused
+                ? "复盘 · 学习已暂停"
+                : effectiveLearningBanner?.versionId
+                  ? "复盘 · 学习生效中"
+                  : effectiveLearningBanner?.enabled
+                    ? "复盘 · 学习已开启"
+                    : "复盘"}
+            </span>
           </button>
         </div>
         <div
@@ -911,8 +989,8 @@ export function AgentPanel({ llmSettings, onLlmSettingsChange, watchlist, onWatc
                   <>
                     <IconButton className="agent-message-replay" onClick={(event) => openRunReplay(msg.runId!, event.currentTarget)} label="运行记录" title="运行记录" icon={<FileSearch size={15} aria-hidden="true" />} />
                     <IconButton className="agent-message-review" onClick={() => void openEvolutionReview(msg, i)} label="复盘本次研究" title="复盘本次研究" icon={<History size={15} aria-hidden="true" />} />
-                    <IconButton className="agent-message-review" onClick={() => void submitQuickFeedback(msg, i, "positive")} label="标记回答有帮助" title="标记回答有帮助（计入个人学习反馈）" icon={<ThumbsUp size={15} aria-hidden="true" />} />
-                    <IconButton className="agent-message-review" onClick={() => setCorrectionDraft({ runId: msg.runId!, index: i, text: "" })} label="记录对话纠偏" title="记录对话纠偏（用于个人学习候选）" icon={<MessageSquareWarning size={15} aria-hidden="true" />} />
+                    <IconButton className="agent-message-review" disabled={feedbackSubmittingRun === msg.runId || positiveFeedbackRuns[msg.runId]} aria-pressed={Boolean(positiveFeedbackRuns[msg.runId])} onClick={() => void submitQuickFeedback(msg, i, "positive")} label="标记回答有帮助" title={positiveFeedbackRuns[msg.runId] ? "已标记有帮助" : "标记回答有帮助（计入个人学习反馈）"} icon={<ThumbsUp size={15} aria-hidden="true" />} />
+                    <IconButton className="agent-message-review" disabled={feedbackSubmittingRun === msg.runId} onClick={() => setCorrectionDraft({ runId: msg.runId!, index: i, text: "" })} label="记录对话纠偏" title="记录对话纠偏（用于个人学习候选）" icon={<MessageSquareWarning size={15} aria-hidden="true" />} />
                   </>
                 )}
               </div>
@@ -928,14 +1006,24 @@ export function AgentPanel({ llmSettings, onLlmSettingsChange, watchlist, onWatc
                     onChange={(event) => setCorrectionDraft({ ...correctionDraft, text: event.currentTarget.value })}
                   />
                   <div className="evolution-rule-actions">
-                    <button type="button" disabled={!correctionDraft.text.trim()} onClick={() => void submitQuickFeedback(msg, i, "correction", correctionDraft.text)}>提交纠偏</button>
-                    <button type="button" onClick={() => setCorrectionDraft(null)}>取消</button>
+                    <button type="button" disabled={feedbackSubmittingRun === msg.runId || !correctionDraft.text.trim()} onClick={() => void submitQuickFeedback(msg, i, "correction", correctionDraft.text)}>{feedbackSubmittingRun === msg.runId ? "提交中…" : "提交纠偏"}</button>
+                    <button type="button" disabled={feedbackSubmittingRun === msg.runId} onClick={() => setCorrectionDraft(null)}>取消</button>
                   </div>
                 </div>
               )}
               <div className="agent-message-body">
                 {msg.result ? (
-                  <AgentResultView result={msg.result} reply={msg.content} watchlist={watchlist} onToggleWatchlist={toggleWatchlist} />
+                  <AgentResultView
+                    result={msg.result}
+                    reply={msg.content}
+                    watchlist={watchlist}
+                    onToggleWatchlist={toggleWatchlist}
+                    onOpenPersonalLearning={openPersonalLearning}
+                    onSelectNextAction={(action) => {
+                      setInput(action);
+                      composer.textareaRef.current?.focus();
+                    }}
+                  />
                 ) : msg.steps && currentRunning ? (
                   <AgentSteps steps={msg.steps} fallback={msg.content} />
                 ) : msg.role === "assistant" && !msg.error ? (
@@ -952,7 +1040,7 @@ export function AgentPanel({ llmSettings, onLlmSettingsChange, watchlist, onWatc
           open={replayOpen}
           activeConversationId={activeConversation?.id}
           initialRunId={replayRunId}
-          initialTab="runs"
+          initialTab={drawerTab}
           finishedRunId={finishedRunId}
           finishedRunConversationId={finishedRunConversationId}
           ledgerRevision={ledgerRevision}

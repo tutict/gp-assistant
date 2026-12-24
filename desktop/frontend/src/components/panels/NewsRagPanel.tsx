@@ -1014,6 +1014,14 @@ function Answers(props: {
           <small className="research-fallback-note">
             已自动降级：{answer.model_warning || answer.vector_warning}
           </small>}
+        {answer.evidence_status && answer.evidence_status.status !== "ready" && answer.evidence_status.reason &&
+          <small className="research-fallback-note">
+            证据状态：{answer.evidence_status.reason}
+          </small>}
+        {answer.remote_evidence_policy?.warning && answer.mode === "model" &&
+          <small className="research-fallback-note">
+            隐私边界：{answer.remote_evidence_policy.warning}
+          </small>}
       </div>
     </article>)}
   </section>;

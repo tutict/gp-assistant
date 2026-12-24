@@ -47,9 +47,10 @@ interface ScreenPanelProps {
   marketStatus?: DataStatus | null;
   market?: "cn" | "hk";
   onMarketDataChanged?: () => void;
+  preferredModeRequest?: { mode: ScreenMode; requestId: number } | null;
 }
 
-type ScreenMode = "screen" | "sectorScreen" | "boardScreen" | "customScreen" | "trendScreen";
+export type ScreenMode = "screen" | "sectorScreen" | "boardScreen" | "customScreen" | "trendScreen";
 
 const TABS: { key: ScreenMode; label: string }[] = [
   { key: "screen", label: "智能选股" },
@@ -177,6 +178,7 @@ export function ScreenPanel({
   marketStatus,
   onMarketDataChanged,
   market = "cn",
+  preferredModeRequest,
 }: ScreenPanelProps) {
   const mobileLayout = useMediaQuery("(max-width: 768px)");
   const [criteriaOpen, setCriteriaOpen] = useState(false);
@@ -184,6 +186,14 @@ export function ScreenPanel({
   const [draftCriteria, setDraftCriteria] = useState(criteria);
   const [draftDates, setDraftDates] = useState({ start: "", end: "" });
   const [mode, setMode] = useState<ScreenMode>("screen");
+  const lastModeRequestIdRef = useRef(0);
+  useEffect(() => {
+    if (!preferredModeRequest || preferredModeRequest.requestId === lastModeRequestIdRef.current) return;
+    lastModeRequestIdRef.current = preferredModeRequest.requestId;
+    setMode(preferredModeRequest.mode);
+    if (preferredModeRequest.mode === "customScreen") setCustomCollapsed(false);
+    setCriteriaOpen(false);
+  }, [preferredModeRequest]);
   const selectedTabRef = useRef<HTMLButtonElement>(null);
   const [runs, setRuns] = useState<Record<ScreenMode, ScreenRunState>>(() => ({
     screen: emptyRunState(FULL_UNIVERSE_CRITERIA),
@@ -568,12 +578,13 @@ export function ScreenPanel({
           className={`panel-tab ${mode === tab.key ? "active" : ""}`}
           role="tab"
           aria-selected={mode === tab.key}
+          aria-busy={runs[tab.key].loading || undefined}
           tabIndex={mode === tab.key ? 0 : -1}
           onClick={() => selectMode(tab.key)}
           onKeyDown={(event) => handleModeKey(event, index)}
           type="button"
         >
-          {tab.label}
+          {runs[tab.key].loading ? `${tab.label}（运行中）` : tab.label}
         </button>
       ))}
     </div>

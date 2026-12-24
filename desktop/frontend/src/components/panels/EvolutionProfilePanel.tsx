@@ -25,6 +25,22 @@ const LEARNING_VERSION_STATUS_LABELS: Record<string, string> = {
   rolled_back: "已回滚",
   deleted: "已删除",
 };
+const LEARNING_SOURCE_LABELS: Record<string, string> = {
+  real_conversations: "真实对话",
+  migrated_rules: "已迁移规则",
+};
+const LEARNING_SPLIT_LABELS: Record<string, string> = {
+  session_time_split: "按会话与时间切分",
+};
+
+function notifyPersonalLearningChanged(detail: { enabled?: boolean; paused?: boolean; versionId?: string | null } = {}) {
+  if (typeof window === "undefined" || typeof window.dispatchEvent !== "function") return;
+  try {
+    window.dispatchEvent(new CustomEvent("gp:personal-learning-changed", { detail }));
+  } catch {
+    window.dispatchEvent(new Event("gp:personal-learning-changed"));
+  }
+}
 
 interface EvolutionProfileContentProps {
   visible: boolean;
@@ -41,10 +57,12 @@ export function EvolutionProfileContent({
   const [learningState, setLearningState] = useState<PersonalLearningState>();
   const [editing, setEditing] = useState<{ id: string; text: string }>();
   const [error, setError] = useState<string>();
+  const [actionNotice, setActionNotice] = useState<string>();
   const [readError, setReadError] = useState<string>();
   const [busy, setBusy] = useState(false);
   const [reload, setReload] = useState(0);
   const [confirmReset, setConfirmReset] = useState(false);
+  const [confirmDeleteVersionId, setConfirmDeleteVersionId] = useState<string | null>(null);
 
   useEffect(() => {
     if (!visible || busy) return;
@@ -60,6 +78,11 @@ export function EvolutionProfileContent({
     void getPersonalLearningState().then((state) => {
       if (current && state && typeof state === "object" && "samples_summary" in state) {
         setLearningState(state);
+        notifyPersonalLearningChanged({
+          enabled: state.active_version.enabled,
+          paused: state.active_version.paused,
+          versionId: state.active_version.version_id,
+        });
       }
     }).catch(() => {
       /* Older test harnesses may only mock /api/evolution/profile. */
@@ -92,7 +115,10 @@ export function EvolutionProfileContent({
         coach_mode: enabled,
         personal_learning_enabled: enabled,
       }),
-    }));
+    }), () => {
+      setActionNotice(enabled ? "已开启个人学习，后续真实对话与反馈将自动参与评估。" : "已关闭个人学习，历史版本与已迁移规则仍保留在本机。");
+      notifyPersonalLearningChanged({ enabled });
+    });
   }
 
   function toggleLearningPaused(paused: boolean) {
@@ -100,7 +126,10 @@ export function EvolutionProfileContent({
     void change(async () => ({
       ...profile,
       settings: await updateEvolutionSettings({ learning_paused: paused }),
-    }));
+    }), () => {
+      setActionNotice(paused ? "已暂停个人学习自动应用，后续普通问答暂不注入个人版本。" : "已恢复个人学习自动应用；若单个版本曾被单独暂停，请在下方版本列表点击「恢复生效」。");
+      notifyPersonalLearningChanged({ paused });
+    });
   }
 
   function toggleRemoteLearning(allowRemote: boolean) {
@@ -108,14 +137,29 @@ export function EvolutionProfileContent({
     void change(async () => ({
       ...profile,
       settings: await updateEvolutionSettings({ allow_remote_learning_llm: allowRemote }),
-    }));
+    }), () => {
+      setActionNotice(allowRemote ? "已允许将脱敏后的个人学习方法随远程模型请求发送。" : "已切换为仅本地存储与使用，不会发送给远程模型。");
+    });
   }
 
   async function runEvaluate() {
     setBusy(true);
     setError(undefined);
+    setActionNotice(undefined);
     try {
-      await evaluatePersonalLearning({});
+      const res = await evaluatePersonalLearning({});
+      const versionId = typeof res?.version_id === "string" ? res.version_id : "";
+      const gatePassed = res?.gate_passed === true;
+      const autoApplied = res?.auto_applied === true;
+      const reasons = Array.isArray(res?.gate_reasons) ? res.gate_reasons.filter((item): item is string => typeof item === "string") : [];
+      if (autoApplied) {
+        setActionNotice(`评估通过并已自动生效：${versionId}（下一次普通 Agent 问答生效）。`);
+        notifyPersonalLearningChanged({ enabled: true, paused: false, versionId });
+      } else if (gatePassed) {
+        setActionNotice(`候选 ${versionId} 已通过评测门禁（当前未自动应用，可在下方版本列表手动恢复生效）。`);
+      } else {
+        setActionNotice(`本次评估未通过门禁：${reasons.join("；") || "样本或验证门槛尚未满足"}。`);
+      }
       setReload((value) => value + 1);
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause));
@@ -127,8 +171,21 @@ export function EvolutionProfileContent({
   async function versionAction(versionId: string, action: "pause" | "resume" | "rollback" | "delete") {
     setBusy(true);
     setError(undefined);
+    setActionNotice(undefined);
     try {
       await actOnPersonalLearningVersion(versionId, action);
+      setConfirmDeleteVersionId(null);
+      const messages: Record<typeof action, string> = {
+        pause: `已暂停版本 ${versionId}，下一次 Agent 问答将不再应用。`,
+        resume: `已恢复版本 ${versionId} 为当前生效版本（下一次 Agent 问答生效）。`,
+        rollback: `已回滚至版本 ${versionId}（下一次 Agent 问答生效）。`,
+        delete: `已删除版本 ${versionId}。`,
+      };
+      setActionNotice(messages[action]);
+      notifyPersonalLearningChanged({
+        paused: action === "pause" ? true : false,
+        versionId: action === "resume" || action === "rollback" ? versionId : null,
+      });
       setReload((value) => value + 1);
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause));
@@ -178,6 +235,7 @@ export function EvolutionProfileContent({
     <p className="evolution-note">
       数据范围：仅限当前用户本机对话、工具轨迹、证据引用、明确反馈与已迁移规则；不会影响其他用户。发送给远程模型前自动过滤密钥、凭据、私有地址与非必要原文。
     </p>
+    {actionNotice && <p className="evolution-note" role="status">{actionNotice}</p>}
     {learningState && (
       <div className="evolution-rule">
         <p>
@@ -187,7 +245,7 @@ export function EvolutionProfileContent({
           真实对话样本 {learningState.samples_summary.total} 条（带标签 {learningState.samples_summary.labeled_count}：纠偏 {learningState.samples_summary.correction_count} · 反馈 {learningState.samples_summary.feedback_count} · 工具核验 {learningState.samples_summary.verified_tool_count}；无标签 {learningState.samples_summary.unlabeled_count} 条不单独作为质量证明）
         </small>
         <div className="evolution-rule-actions">
-          <button type="button" disabled={busy} onClick={() => void runEvaluate()}>立即评估个人学习候选</button>
+          <button type="button" disabled={busy} onClick={() => void runEvaluate()}>{busy ? "评估中…" : "立即评估个人学习候选"}</button>
         </div>
       </div>
     )}
@@ -195,16 +253,25 @@ export function EvolutionProfileContent({
       <div className="evolution-rule-list" aria-label="个人学习版本历史">
         {learningState.versions.map((ver) => (
           <article className="evolution-rule" key={ver.version_id}>
-            <p><strong>{ver.version_id}</strong> · {LEARNING_VERSION_STATUS_LABELS[ver.status] || ver.status} · 来源：{ver.source_kind}</p>
+            <p><strong>{ver.version_id}</strong> · {LEARNING_VERSION_STATUS_LABELS[ver.status] || ver.status} · 来源：{LEARNING_SOURCE_LABELS[ver.source_kind] || ver.source_kind}</p>
             <small>
-              切分：{ver.split_strategy}（训练 {ver.train_sample_ids.length} / 验证 {ver.val_sample_ids.length}）· 门禁：{ver.gate_passed ? "通过" : "未通过"}
+              切分：{LEARNING_SPLIT_LABELS[ver.split_strategy] || ver.split_strategy}（训练 {ver.train_sample_ids.length} / 验证 {ver.val_sample_ids.length}）· 门禁：{ver.gate_passed ? "通过" : "未通过"}
               {ver.gate_reasons.length > 0 ? ` · 原因：${ver.gate_reasons.join("；")}` : ""}
             </small>
+            {ver.method_body && (
+              <details>
+                <summary>查看学习约束正文</summary>
+                <p className="research-method-candidate">{ver.method_body}</p>
+              </details>
+            )}
             <div className="evolution-rule-actions">
               {ver.status === "active" && <button type="button" disabled={busy} onClick={() => void versionAction(ver.version_id, "pause")}>暂停此版本</button>}
               {ver.status === "paused" && ver.gate_passed && <button type="button" disabled={busy} onClick={() => void versionAction(ver.version_id, "resume")}>恢复生效</button>}
               {ver.status !== "active" && ver.gate_passed && <button type="button" disabled={busy} onClick={() => void versionAction(ver.version_id, "rollback")}>回滚到此版本</button>}
-              <button type="button" disabled={busy} onClick={() => void versionAction(ver.version_id, "delete")}>删除版本</button>
+              {confirmDeleteVersionId === ver.version_id ? <>
+                <button type="button" className="danger-btn" disabled={busy} onClick={() => void versionAction(ver.version_id, "delete")}>确认删除</button>
+                <button type="button" disabled={busy} onClick={() => setConfirmDeleteVersionId(null)}>取消</button>
+              </> : <button type="button" disabled={busy} onClick={() => setConfirmDeleteVersionId(ver.version_id)}>删除版本</button>}
             </div>
           </article>
         ))}
