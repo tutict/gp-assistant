@@ -97,6 +97,12 @@ pub(crate) fn enriched_stock_maps(
     enriched
 }
 
+pub(crate) fn financial_period_rank(period: &str) -> Option<i32> {
+    let normalized = financial_period_from_text(period)?;
+    let (year, quarter) = normalized.split_once('Q')?;
+    Some(year.parse::<i32>().ok()? * 4 + quarter.parse::<i32>().ok()?)
+}
+
 pub(crate) fn merge_stock_financial_fields(
     enriched: &mut HashMap<String, serde_json::Map<String, Value>>,
     code: &str,
@@ -110,11 +116,11 @@ pub(crate) fn merge_stock_financial_fields(
     let current_period = target
         .get("period")
         .and_then(Value::as_str)
-        .and_then(crate::observe::financial_period_rank);
+        .and_then(financial_period_rank);
     let incoming_period = source
         .get("period")
         .and_then(Value::as_str)
-        .and_then(crate::observe::financial_period_rank);
+        .and_then(financial_period_rank);
     if current_period
         .is_some_and(|current| incoming_period.is_none_or(|incoming| incoming < current))
     {
@@ -206,11 +212,11 @@ pub(crate) fn merge_financial_entry(
         .unwrap_or_default();
 
     let incoming_period = object_string_any(object, &["period", "latest_period", "report_period"])
-        .and_then(|period| crate::observe::financial_period_rank(&period));
+        .and_then(|period| financial_period_rank(&period));
     let existing_period = entry
         .get("period")
         .and_then(Value::as_str)
-        .and_then(crate::observe::financial_period_rank);
+        .and_then(financial_period_rank);
     if incoming_period
         .zip(existing_period)
         .is_some_and(|(incoming, existing)| incoming < existing)

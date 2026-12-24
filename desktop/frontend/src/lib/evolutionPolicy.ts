@@ -1,6 +1,7 @@
 import type { ScreenCriteria } from "../types";
+import type { SentimentStage } from "../types/sentiment";
 
-export type EvolutionSentimentStage = "过热" | "降温" | "中性／分歧" | "低迷" | "修复" | "证据不足";
+export type EvolutionSentimentStage = SentimentStage;
 export interface SentimentBacktestMetrics {
   returned: number;
   maxDrawdown: number | null;
@@ -50,6 +51,8 @@ const FIELD_LABELS: Record<string, string> = {
   min_deducted_net_profit_margin: "扣非净利率下限",
   min_deducted_net_profit_growth_rate: "扣非净利增速下限",
   limit: "候选数量上限",
+  primary_limit: "主候选数量上限",
+  exploration_limit: "探索候选上限",
   score_profile: "评分风格",
 };
 
@@ -70,7 +73,7 @@ export function formatSentimentFieldValue(field: string, value: unknown): string
     if (field === "min_market_cap_billion" || field === "min_deducted_net_profit_billion") {
       return `${Number(value.toFixed(2))} 亿`;
     }
-    if (field === "limit") return `${Math.round(value)} 只`;
+    if (field === "limit" || field === "primary_limit" || field === "exploration_limit") return `${Math.round(value)} 只`;
     return String(Number(value.toFixed(2)));
   }
   if (field === "score_profile") {
@@ -78,7 +81,7 @@ export function formatSentimentFieldValue(field: string, value: unknown): string
   }
   return String(value);
 }
-const INTEGER_FIELDS = new Set<keyof ScreenCriteria>(["limit"]);
+const INTEGER_FIELDS = new Set<string>(["limit", "primary_limit", "exploration_limit"]);
 const round = (value: number) => Math.round(value * 100) / 100;
 function boundedNumericChange(field: keyof ScreenCriteria, before: number | undefined, ratio: number, reason: string): SentimentParameterChange | null {
   if (before == null || !Number.isFinite(before)) return null;

@@ -1521,3 +1521,173 @@ fn llm_merge_keeps_local_analysis_and_adds_pending_questions() {
             && !news_llm_system_prompt("hk").contains("\"impact_chain\"")
     );
 }
+
+#[test]
+fn public_feed_unwraps_cdata_and_unescapes_entities() {
+    let xml = r#"
+        <rss><channel>
+          <item>
+            <title><![CDATA[第一财经：A&amp;B &quot;新能源&quot; 政策落地（PE < 15 且 ROE > 12%）]]></title>
+            <link>https://www.yicai.com/news/1001.html</link>
+            <description><![CDATA[<p>扣非增速 < 10%，工信部发布最新支持方案</p>]]></description>
+            <pubDate>Thu, 24 Dec 2026 09:00:00 GMT</pubDate>
+          </item>
+        </channel></rss>
+    "#;
+    let items = parse_public_feed(xml, "第一财经", SOURCE_TIER_NEWS_MEDIA, 5);
+    assert_eq!(items.len(), 1);
+    assert_eq!(
+        items[0]["title"],
+        "第一财经：A&B \"新能源\" 政策落地（PE < 15 且 ROE > 12%）"
+    );
+    assert_eq!(items[0]["summary"], "扣非增速 < 10%，工信部发布最新支持方案");
+    assert!(items[0].get("published_at_epoch_ms").is_none());
+    assert_eq!(
+        parse_time_epoch_millis("Thu, 24 Dec 2026 09:00:00 GMT"),
+        published_item_epoch(&items[0])
+    );
+    assert_eq!(item_epoch(&items[0]), published_item_epoch(&items[0]).unwrap());
+}
+
+#[test]
+fn public_html_list_does_not_forge_dates_from_page_ancestors() {
+    let html = r#"
+        <html><body>
+          <header><span>2026-12-24 08:00:00</span></header>
+          <ul>
+            <li><span class="date">2026-12-23 10:00:00</span><a href="/policy/valid">有效政策解读正文标题</a></li>
+            <li><a href="/about/platform">平台介绍与免责声明条款</a></li>
+          </ul>
+        </body></html>
+    "#;
+    let items = parse_public_html_list(
+        html,
+        "https://example.com/",
+        "示例媒体",
+        SOURCE_TIER_NEWS_MEDIA,
+        10,
+    );
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0]["title"], "有效政策解读正文标题");
+}
+
+#[test]
+fn merge_and_write_deduplicates_canonical_url_collisions_and_unions_stock_codes() {
+    let first = json!({
+        "title": "工信部发布锂电产业规划",
+        "summary": "工信部发布锂电产业规划",
+        "source": "第一财经",
+        "source_tier": SOURCE_TIER_NEWS_MEDIA,
+        "published_at": "2026-12-24 09:00:00",
+        "url": "https://www.yicai.com/news/9001.html?utm_source=rss",
+        "stock_codes": ["300750.SZ"],
+        "mapped_stock_codes": ["300750.SZ"],
+        "article_summary": "工信部明确提出支持动力电池和储能电池产业链协同升级。",
+        "article_summary_status": "available"
+    });
+    let second = json!({
+        "title": "工信部发布锂电产业规划（修订标题）",
+        "summary": "工信部发布锂电产业规划（修订标题）",
+        "source": "第一财经",
+        "source_tier": SOURCE_TIER_NEWS_MEDIA,
+        "published_at": "2026-12-24 09:05:00",
+        "url": "https://www.yicai.com/news/9001.html?utm_medium=web",
+        "stock_codes": ["002594.SZ"],
+        "mapped_stock_codes": ["002594.SZ"]
+    });
+    let merged = merge_news_items(vec![first.clone()], vec![second.clone()]);
+    assert_eq!(merged.len(), 1);
+    assert_eq!(merged[0]["stock_codes"], json!(["300750.SZ", "002594.SZ"]));
+    assert_eq!(
+        merged[0]["mapped_stock_codes"],
+        json!(["300750.SZ", "002594.SZ"])
+    );
+    assert_eq!(merged[0]["article_summary_status"], "available");
+
+    let evidence = news_evidence(&merged[0]);
+    assert_eq!(evidence["article_summary_status"], "available");
+    assert!(evidence["article_summary"]
+        .as_str()
+        .unwrap()
+        .contains("动力电池"));
+
+    // Writing unmerged colliding items directly into SQLite must not crash with UNIQUE constraint failed.
+    let unique_id = NEWS_CACHE_TMP_COUNTER.fetch_add(1, AtomicOrdering::SeqCst);
+    let root = env::temp_dir().join(format!(
+        "gp-news-pk-collision-{}-{unique_id}",
+        std::process::id()
+    ));
+    let cache_path = root.join("news").join("news-cache.json");
+    write_news_cache_items_for_market(
+        &cache_path,
+        &[first, second],
+        crate::external_data::Market::Global,
+    )
+    .expect("colliding canonical URLs must persist cleanly");
+    let reloaded = read_news_cache_items_for_market(
+        &cache_path,
+        crate::external_data::Market::Global,
+    )
+    .unwrap();
+    assert_eq!(reloaded.len(), 1);
+    let _ = fs::remove_dir_all(root);
+}
+
+#[test]
+fn ths_and_guba_parsers_drop_undated_items_and_avoid_listing_url_collisions() {
+    let ths_html = r#"<div style="display:none" id="linkagedata">[
+        {"seq":1,"ctime":1782176731,"title":"同花顺快讯A","source":"同花顺iNews","stocks":"000100"},
+        {"seq":2,"ctime":1782176800,"title":"同花顺快讯B","source":"同花顺iNews","stocks":"000100"},
+        {"seq":3,"title":"无时间戳旧消息","source":"同花顺iNews","stocks":"000100"}
+    ]</div>"#;
+    let stock = json!({"code": "000100.SZ", "name": "TCL科技", "industry": "光学光电子"});
+    let cutoff = parse_time_epoch_millis("2026-06-01 00:00:00").unwrap();
+    let ths_items = parse_ths_linkage_news(ths_html, &stock, &HashMap::new(), cutoff, 10);
+    assert_eq!(ths_items.len(), 2);
+    assert!(ths_items[0]["url"].is_null());
+    assert!(ths_items[1]["url"].is_null());
+    assert_eq!(
+        ths_items[0]["source_url"],
+        "https://basic.10jqka.com.cn/000100/news.html"
+    );
+    let records =
+        news_items_to_external_records_for_market(ths_items, crate::external_data::Market::Global);
+    assert_eq!(records.len(), 2);
+    assert_ne!(records[0].entity_key, records[1].entity_key);
+
+    let guba_html = r#"<script>var article_list={"re":[
+        {"post_title":"股吧讨论A","post_publish_time":"2026-06-25 10:00:00","stockbar_code":"000100"},
+        {"post_title":"股吧讨论B","post_publish_time":"2026-06-25 11:00:00","stockbar_code":"000100"},
+        {"post_title":"无日期旧帖","stockbar_code":"000100"}
+    ]};</script>"#;
+    let guba_items = parse_guba_article_list(guba_html, &stock, &HashMap::new(), cutoff, 10);
+    assert_eq!(guba_items.len(), 2);
+    assert!(guba_items[0]["url"].is_null());
+    assert!(guba_items[1]["url"].is_null());
+}
+
+#[test]
+fn transport_ssrf_and_debug_note_and_secret_redaction_guards_hold() {
+    assert!(validate_public_source_url("https://[::ffff:127.0.0.1]/feed").is_err());
+    assert!(validate_public_source_url("https://[::1]/feed").is_err());
+    assert!(validate_public_source_url("https://localhost./feed").is_err());
+    assert!(validate_public_source_url("https://100.64.0.1/feed").is_err());
+    assert!(validate_guba_url("https://guba.eastmoney.com/news,000100,123.html").is_ok());
+    assert!(validate_guba_url("file:///C:/Windows/win.ini").is_err());
+    assert!(validate_guba_url("https://evil.example.com/news,000100,123.html").is_err());
+    assert!(is_debug_news_note("消息缓存：C:\\Users\\demo\\news-cache-hk.json。"));
+    let iso = current_iso_like();
+    assert!(
+        parse_time_epoch_millis(&iso).is_some(),
+        "current_iso_like must emit a parseable ISO timestamp, got {iso}"
+    );
+    let redacted = redact_secret_with_key(
+        "failed with sk-live-secret-token-99999",
+        Some("sk-live-secret-token-99999"),
+    );
+    assert!(!redacted.contains("sk-live-secret-token-99999"));
+    assert!(!allows_powershell_fallback(Some(&json!({"proxy_mode": "manual", "proxy_url": "http://127.0.0.1:7890"}))));
+    assert!(!allows_powershell_fallback(Some(&json!({"proxy_mode": "direct"}))));
+    assert_eq!(parse_news_time("2026-12-24 09:00:00+08:00"), "2026-12-24 09:00:00+08:00");
+    assert_eq!(parse_news_time("2026-12-24 a星期三"), "2026-12-24 00:00:00");
+}

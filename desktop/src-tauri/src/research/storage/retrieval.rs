@@ -13,7 +13,6 @@ use serde_json::Value;
 use std::cmp::Ordering;
 use std::collections::HashMap;
 use std::collections::HashSet;
-use std::sync::OnceLock;
 
 impl ResearchStore {
     pub(crate) fn query(&self, request: &Value) -> Result<Value, String> {
@@ -253,7 +252,7 @@ fn select_ranked_candidates(ranked: Vec<RankedCandidate>, top_k: usize) -> Vec<R
     let mut per_document = HashMap::<String, usize>::new();
 
     if top_k >= 3 {
-        for group in ["filing", "financial_snapshot", "news"] {
+        for group in ["official", "financial_snapshot", "news"] {
             if let Some(index) = ranked
                 .iter()
                 .enumerate()
@@ -306,7 +305,7 @@ fn select_ranked_candidates(ranked: Vec<RankedCandidate>, top_k: usize) -> Vec<R
 
 fn source_group(source_tier: &str) -> Option<&'static str> {
     match source_tier {
-        "filing" => Some("filing"),
+        "policy_official" | "filing" => Some("official"),
         "financial_snapshot" => Some("financial_snapshot"),
         "news" | "news_media" => Some("news"),
         _ => None,
@@ -366,29 +365,7 @@ pub(in crate::research) fn load_candidate(
 }
 
 fn research_jieba() -> &'static Jieba {
-    static JIEBA: OnceLock<Jieba> = OnceLock::new();
-    JIEBA.get_or_init(|| {
-        let mut jieba = Jieba::new();
-        for word in [
-            "主力净流入",
-            "主力净占比",
-            "主力介入度",
-            "资产负债率",
-            "市盈率",
-            "净资产收益率",
-            "量化交易",
-            "龙虎榜",
-            "营业部",
-            "储能订单",
-            "业绩预告",
-            "回购",
-            "减持",
-            "增持",
-        ] {
-            jieba.add_word(word, None, None);
-        }
-        jieba
-    })
+    crate::runtime::shared_jieba()
 }
 
 pub(in crate::research) fn tokenize_for_fts(value: &str) -> String {

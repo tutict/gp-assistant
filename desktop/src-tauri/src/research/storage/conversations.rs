@@ -1,7 +1,5 @@
 use crate::research::storage::documents::bool_field;
 use crate::research::storage::documents::metadata_epoch_millis;
-use crate::research::storage::documents::metadata_string;
-use crate::research::storage::documents::metadata_strings;
 use crate::research::storage::documents::normalized_string_array;
 use crate::research::storage::documents::string_field;
 use crate::research::storage::evidence::ResearchCitation;
@@ -136,12 +134,30 @@ impl ResearchStore {
                     summary_kind: Some(summary_kind.to_owned()),
                     url: row.get(11)?,
                     unread: row.get::<_, i64>(9)? != 0,
-                    scope_type: metadata_string(row.get::<_, String>(10)?, "scope_type"),
-                    scope_tags: metadata_strings(row.get::<_, String>(10)?, "scope_tags"),
-                    mapped_stock_codes: metadata_strings(
-                        row.get::<_, String>(10)?,
-                        "mapped_stock_codes",
-                    ),
+                    scope_type: metadata
+                        .get("scope_type")
+                        .and_then(Value::as_str)
+                        .map(str::to_string),
+                    scope_tags: metadata
+                        .get("scope_tags")
+                        .and_then(Value::as_array)
+                        .map(|values| {
+                            values
+                                .iter()
+                                .filter_map(Value::as_str)
+                                .map(str::to_string)
+                                .collect()
+                        }),
+                    mapped_stock_codes: metadata
+                        .get("mapped_stock_codes")
+                        .and_then(Value::as_array)
+                        .map(|values| {
+                            values
+                                .iter()
+                                .filter_map(Value::as_str)
+                                .map(str::to_string)
+                                .collect()
+                        }),
                 })
             })
             .map_err(|error| format!("failed to query research messages: {error}"))?

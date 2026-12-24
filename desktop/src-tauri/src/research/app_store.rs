@@ -4,6 +4,7 @@ use crate::research::sources::ingest_news_cache_file_for_market;
 use crate::research::sources::migrate_legacy_sources;
 use crate::research::storage::ResearchStore;
 use serde_json::Value;
+use std::collections::HashMap;
 use std::fs;
 use std::path::Path;
 use std::path::PathBuf;
@@ -12,7 +13,65 @@ use std::sync::atomic::Ordering as AtomicOrdering;
 use std::sync::Mutex;
 use std::sync::OnceLock;
 use std::sync::RwLock;
+use std::time::UNIX_EPOCH;
 use tauri::Manager;
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct FileStamp {
+    len: u64,
+    modified_ns: u128,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct HkSyncWatermark {
+    generation: u64,
+    source_epoch: u64,
+    hk_cache: Option<FileStamp>,
+    external_db: Option<FileStamp>,
+    external_wal: Option<FileStamp>,
+    legacy_hk_news: Option<FileStamp>,
+}
+
+fn file_stamp(path: &Path) -> Option<FileStamp> {
+    let meta = fs::metadata(path).ok()?;
+    let modified_ns = meta
+        .modified()
+        .ok()
+        .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
+        .map(|duration| duration.as_nanos())
+        .unwrap_or_default();
+    Some(FileStamp {
+        len: meta.len(),
+        modified_ns,
+    })
+}
+
+fn current_hk_sync_watermark(app_data: &Path) -> HkSyncWatermark {
+    let external_db_path = crate::external_data::store_path(app_data);
+    let mut wal_os = external_db_path.as_os_str().to_os_string();
+    wal_os.push("-wal");
+    let external_wal_path = PathBuf::from(wal_os);
+    HkSyncWatermark {
+        generation: APP_RESEARCH_DATABASE_GENERATION.load(AtomicOrdering::Acquire),
+        source_epoch: crate::runtime::hk_research_sync_epoch(),
+        hk_cache: file_stamp(&crate::hk_market::hk_market_cache_path(app_data)),
+        external_db: file_stamp(&external_db_path),
+        external_wal: file_stamp(&external_wal_path),
+        legacy_hk_news: file_stamp(&app_data.join("news").join("news-cache-hk.json")),
+    }
+}
+
+static HK_CACHE_SYNC_WATERMARK: OnceLock<Mutex<HashMap<PathBuf, HkSyncWatermark>>> =
+    OnceLock::new();
+
+pub(crate) fn invalidate_hk_research_sync_watermark() {
+    crate::runtime::bump_hk_research_sync_epoch();
+    if let Some(watermarks) = HK_CACHE_SYNC_WATERMARK.get() {
+        if let Ok(mut guard) = watermarks.lock() {
+            guard.clear();
+        }
+    }
+}
 
 pub(in crate::research) fn open_app_store(app: &tauri::AppHandle) -> Result<ResearchStore, String> {
     open_app_store_for_market(app, "cn")
@@ -56,21 +115,39 @@ fn open_app_store_for_market(
     let research_dir = app_data.join("research");
     fs::create_dir_all(&research_dir)
         .map_err(|error| format!("failed to create research directory: {error}"))?;
-    let store = ResearchStore::open(research_database_path(&research_dir, market)?)?;
+    let db_path = research_database_path(&research_dir, market)?;
+    let db_existed = db_path.exists();
+    let store = ResearchStore::open(db_path.clone())?;
     if market == "cn" {
         migrate_legacy_sources(&store, &app_data)?;
     } else {
-        // The local HK observation cache already contains currency-bearing reports.
-        // Make them searchable alongside news without requiring a second online fetch.
-        let cache = crate::hk_market::read_hk_market_cache(
-            &crate::hk_market::hk_market_cache_path(&app_data),
-        )?;
-        store.ingest_documents(&hk_cache::documents(&cache, &[]))?;
-        ingest_news_cache_file_for_market(
-            &store,
-            &app_data.join("news").join("news-cache-hk.json"),
-            crate::external_data::Market::HongKong,
-        )?;
+        let pre_sync_watermark = current_hk_sync_watermark(&app_data);
+        let watermarks = HK_CACHE_SYNC_WATERMARK.get_or_init(|| Mutex::new(HashMap::new()));
+        let needs_sync = !db_existed
+            || watermarks
+                .lock()
+                .map(|guard| guard.get(&db_path) != Some(&pre_sync_watermark))
+                .unwrap_or(true);
+        if needs_sync {
+            // The local HK observation cache already contains currency-bearing reports.
+            // Make them searchable alongside news without requiring a second online fetch.
+            let cache = crate::hk_market::read_hk_market_cache(
+                &crate::hk_market::hk_market_cache_path(&app_data),
+            )?;
+            store.ingest_documents(&hk_cache::documents(&cache, &[]))?;
+            ingest_news_cache_file_for_market(
+                &store,
+                &app_data.join("news").join("news-cache-hk.json"),
+                crate::external_data::Market::HongKong,
+            )?;
+            // Only cache the post-sync watermark if no concurrent HK write bumped source_epoch mid-sync.
+            let post_sync_watermark = current_hk_sync_watermark(&app_data);
+            if post_sync_watermark.source_epoch == pre_sync_watermark.source_epoch {
+                if let Ok(mut guard) = watermarks.lock() {
+                    guard.insert(db_path, post_sync_watermark);
+                }
+            }
+        }
     }
     Ok(store)
 }

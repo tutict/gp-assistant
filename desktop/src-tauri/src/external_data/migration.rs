@@ -37,21 +37,10 @@ where
         &str,
     ) -> Result<HashMap<(DataDomain, Market), Vec<StoredRecord>>, String>,
 {
-    let source_bytes = std::fs::read(source_path)
-        .map_err(|error| format!("read legacy cache {}: {error}", source_path.display()))?;
-    let checksum = sha256_hex(&source_bytes);
     let source_path_text = source_path.to_string_lossy().into_owned();
     let mut reports = Vec::with_capacity(domains.len());
     let mut pending = Vec::new();
     for &(domain, market) in domains {
-        if let Some(existing) =
-            store.legacy_import_status(domain, market, &source_path_text, &checksum)?
-        {
-            if existing.promoted && existing.validation_state == "validated" {
-                reports.push(existing.into());
-                continue;
-            }
-        }
         if let Some(promoted) =
             store.latest_promoted_legacy_import(domain, market, &source_path_text)?
         {
@@ -62,6 +51,32 @@ where
         }
         pending.push((domain, market));
     }
+
+    if pending.is_empty() {
+        return Ok(LegacyJsonImportBatch {
+            reports,
+            source_checksum_sha256: String::new(),
+            source_json: None,
+            normalized: false,
+        });
+    }
+
+    let source_bytes = std::fs::read(source_path)
+        .map_err(|error| format!("read legacy cache {}: {error}", source_path.display()))?;
+    let checksum = sha256_hex(&source_bytes);
+    let mut still_pending = Vec::new();
+    for (domain, market) in pending {
+        if let Some(existing) =
+            store.legacy_import_status(domain, market, &source_path_text, &checksum)?
+        {
+            if existing.promoted && existing.validation_state == "validated" {
+                reports.push(existing.into());
+                continue;
+            }
+        }
+        still_pending.push((domain, market));
+    }
+    let pending = still_pending;
 
     if pending.is_empty() {
         return Ok(LegacyJsonImportBatch {

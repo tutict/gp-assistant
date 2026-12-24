@@ -8,12 +8,14 @@ mod sources;
 mod storage;
 mod time;
 mod validation;
+pub(crate) use app_store::invalidate_hk_research_sync_watermark;
 pub(crate) use app_store::market_from_payload;
 pub(crate) use app_store::with_app_hk_model_evidence_send;
 pub(crate) use app_store::with_app_store_for_market;
 pub(crate) use app_store::with_app_store_snapshot_for_market;
 #[allow(unused_imports)] // Stable root alias used by feature-gated consumers or tests.
 pub(crate) use app_store::with_model_evidence_database_guard;
+#[allow(unused_imports)]
 pub(crate) use background::schedule_research_embeddings;
 #[allow(unused_imports)]
 pub(crate) use background::schedule_research_embeddings_for_market;
@@ -23,7 +25,9 @@ pub(crate) use background::schedule_research_maintenance;
 pub(crate) use background::ResearchEmbeddingJobGate;
 pub(crate) use commands::enrich_shared_evidence_payload;
 pub(crate) use commands::query_research_evidence_shared;
+#[allow(unused_imports)]
 pub(crate) use sources::ingest_news_cache;
+pub(crate) use sources::ingest_news_cache_for_market;
 pub(crate) use storage::packs::import_app_pack;
 #[allow(unused_imports)] // Stable root alias used by feature-gated consumers or tests.
 pub(crate) use storage::vectors::finalize_research_index_status;

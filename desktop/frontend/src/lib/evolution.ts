@@ -4,7 +4,9 @@ import {
   parseEvolutionProfile,
   parseEvolutionReview,
   parseEvolutionSettings,
+  parsePersonalLearningState,
   parseSentimentStrategies,
+  parseSentimentStrategyValidationResponse,
   parseSentimentStrategyVersions,
   type EvolutionProfileDto,
   type EvolutionReviewDto,
@@ -60,7 +62,7 @@ export async function getEvolutionSettings(): Promise<EvolutionSettings> { retur
 export async function updateEvolutionSettings(
   value: Partial<Pick<EvolutionSettings, "enabled" | "coach_mode" | "personal_learning_enabled" | "learning_paused" | "allow_remote_learning_llm">>,
 ): Promise<EvolutionSettings> { return parseEvolutionSettings(await postJson<unknown>("/api/evolution/settings", value)); }
-export async function getPersonalLearningState(): Promise<PersonalLearningState> { return await getJson<PersonalLearningState>("/api/personal-learning/state"); }
+export async function getPersonalLearningState(): Promise<PersonalLearningState> { return parsePersonalLearningState(await getJson<unknown>("/api/personal-learning/state")); }
 export async function recordPersonalLearningFeedback(payload: {
   run_id: string;
   conversation_id?: string;
@@ -91,7 +93,7 @@ export async function editEvolutionRule(payload: EvolutionRuleEditRequest): Prom
 export async function setEvolutionRuleStatus(ruleId: string, status: EvolutionRuleStatus): Promise<EvolutionProfile> { return parseEvolutionProfile(await postJson<unknown>("/api/evolution/rules/status", { rule_id: ruleId, status })); }
 export async function suppressEvolutionKind(payload: { kind: string; statement: string; source_review_id: string }): Promise<EvolutionProfile> { return parseEvolutionProfile(await postJson<unknown>("/api/evolution/suppress-kind", payload)); }
 export async function unsuppressEvolutionKind(kind: string): Promise<EvolutionProfile> { return parseEvolutionProfile(await postJson<unknown>("/api/evolution/unsuppress-kind", { kind })); }
-export async function validateSentimentStrategy(payload: SentimentStrategyValidationRequest): Promise<SentimentStrategyValidationResponse> { return await postJson<SentimentStrategyValidationResponse>("/api/sentiment/strategies/validate", payload, { timeoutMs: 90_000 }); }
+export async function validateSentimentStrategy(payload: SentimentStrategyValidationRequest): Promise<SentimentStrategyValidationResponse> { return parseSentimentStrategyValidationResponse(await postJson<unknown>("/api/sentiment/strategies/validate", payload, { timeoutMs: 90_000 })); }
 export async function saveSentimentStrategy(payload: SentimentStrategySaveRequest): Promise<SentimentStrategySaveResponse> { return parseSentimentStrategySaveResponse(await postJson<unknown>("/api/sentiment/strategies", payload)); }
 export async function getSentimentStrategies(): Promise<{ items: SentimentStrategy[] }> { return parseSentimentStrategies(await getJson<unknown>("/api/sentiment/strategies")); }
 export async function getSentimentStrategyVersions(strategyId: string): Promise<{ strategy_id: string; items: SentimentStrategyVersion[] }> { return parseSentimentStrategyVersions(await getJson<unknown>(`/api/sentiment/strategies/versions?strategy_id=${encodeURIComponent(strategyId)}`)); }

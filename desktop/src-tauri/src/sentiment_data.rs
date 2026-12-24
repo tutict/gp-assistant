@@ -40,7 +40,15 @@ pub(crate) fn timestamp(v: &Value) -> Option<i64> {
     if let Some(n) = v.as_i64() {
         return (n > 0).then_some(n);
     }
-    let s = v.as_str()?;
+    let s = v.as_str()?.trim();
+    if let Ok(parsed) = chrono::DateTime::parse_from_rfc2822(s)
+        .or_else(|_| chrono::DateTime::parse_from_rfc3339(s))
+        .or_else(|_| chrono::DateTime::parse_from_str(s, "%Y-%m-%d %H:%M:%S%.f%:z"))
+        .or_else(|_| chrono::DateTime::parse_from_str(s, "%Y-%m-%d %H:%M:%S%:z"))
+    {
+        let millis = parsed.timestamp_millis();
+        return (millis > 0).then_some(millis);
+    }
     date_day(s)?;
     crate::market_domain::dates::parse_cache_datetime_epoch_ms(s)
         .and_then(|n| i64::try_from(n).ok())

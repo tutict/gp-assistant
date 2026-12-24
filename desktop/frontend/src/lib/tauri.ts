@@ -676,9 +676,11 @@ function defaultCachePolicy(): Record<string, unknown> {
 }
 
 function buildAndroidNetworkOptions(): Record<string, unknown> {
+  const storage = typeof window !== "undefined" ? window.localStorage : typeof localStorage !== "undefined" ? localStorage : undefined;
+  const settings = storage ? readNetworkProxySettings(storage) : { mode: "system", url: "" };
   return {
-    proxy_mode: localStorage.getItem("stock-optimizer-proxy-mode") || "system",
-    proxy_url: localStorage.getItem("stock-optimizer-proxy-url") || "",
+    proxy_mode: settings.mode,
+    proxy_url: settings.url,
     android_short_sources: isMobileTauriRuntime(),
   };
 }

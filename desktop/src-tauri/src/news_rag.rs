@@ -3,7 +3,6 @@ use crate::market::store::files::read_json_file;
 use crate::market_domain::codes::normalize_stock_code;
 use crate::market_domain::dates::epoch_millis;
 use crate::network::http::build_http_client_with_proxy;
-use crate::network::powershell::powershell_http_get_response_with_headers;
 use futures::StreamExt;
 use scraper::{ElementRef, Html, Selector};
 use serde::Serialize;
@@ -12,7 +11,6 @@ use sha2::{Digest, Sha256};
 use std::{
     collections::{HashMap, HashSet},
     env, fs,
-    net::IpAddr,
     path::{Path, PathBuf},
     sync::{Mutex, OnceLock},
     time::{Duration, SystemTime, UNIX_EPOCH},
@@ -21,6 +19,26 @@ use tauri::Manager;
 
 #[path = "news_article_summary.rs"]
 mod article_summary;
+#[path = "news_rag/llm.rs"]
+mod llm;
+#[path = "news_rag/transport.rs"]
+pub(crate) mod transport;
+
+pub(crate) use llm::synthesize_research_answer;
+use llm::apply_llm_analysis;
+#[cfg(test)]
+use llm::{
+    adapt_news_llm_request, merge_llm_findings, news_llm_payload, news_llm_response_content,
+    news_llm_system_prompt,
+};
+
+use transport::{
+    allows_powershell_fallback, build_guba_source_client, build_public_source_client,
+    decode_news_http_text, http_get_stock_news_text_with_policy, http_get_text_with_policy,
+    validate_guba_url, validate_public_source_url, NEWS_HTTP_USER_AGENT, NEWS_TIMEOUT_SECS,
+};
+#[cfg(test)]
+use transport::{http_get_text_with_headers_timeout, stock_news_text_with_legacy};
 
 const NEWS_CACHE_FILE: &str = "news-cache.json";
 const SOURCE_TIER_NEWS: &str = "news";
@@ -31,13 +49,52 @@ const SOURCE_SINA_FINANCE: &str = "\u{65b0}\u{6d6a}\u{8d22}\u{7ecf}";
 const SOURCE_THS_F10: &str = "\u{540c}\u{82b1}\u{987a}F10\u{8d44}\u{8baf}";
 const CHAIN_RELATION_TYPES: [&str; 3] =
     ["supply_chain", "manufacturing_chain", "upstream_material"];
-const NEWS_TIMEOUT_SECS: u64 = 8;
 const NEWS_ANDROID_TIMEOUT_SECS: u64 = 5;
 const NEWS_MAX_CACHE_ITEMS: usize = 2_000;
-const NEWS_MAX_STOCK_BODY_BYTES: usize = 2 * 1024 * 1024;
+const NEWS_LLM_MAX_RESPONSE_BYTES: usize = 4 * 1024 * 1024;
+const NEWS_STOCK_FETCH_CONCURRENCY: usize = 4;
+const NEWS_PUBLIC_FETCH_CONCURRENCY: usize = 6;
 static NEWS_CACHE_WRITE_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
 #[cfg(test)]
 static NEWS_CACHE_TMP_COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+#[derive(Default)]
+struct SourceBatchOutcome {
+    items: Vec<Value>,
+    successful_requests: usize,
+    failed_requests: usize,
+    errors: Vec<String>,
+}
+
+impl SourceBatchOutcome {
+    fn to_refresh(&self, source_id: &str, source_name: &str) -> NewsSourceRefresh {
+        NewsSourceRefresh {
+            source_id: source_id.to_owned(),
+            source_name: source_name.to_owned(),
+            successful_requests: self.successful_requests,
+            failed_requests: self.failed_requests,
+            fetched_count: self.items.len(),
+            errors: self
+                .errors
+                .iter()
+                .take(8)
+                .map(|error| limit_chars(error, 160))
+                .collect(),
+        }
+    }
+
+    fn as_result(&self) -> Result<&[Value], String> {
+        if self.successful_requests == 0 && self.failed_requests > 0 {
+            Err(self
+                .errors
+                .first()
+                .cloned()
+                .unwrap_or_else(|| "来源请求全部失败".to_string()))
+        } else {
+            Ok(&self.items)
+        }
+    }
+}
 
 #[derive(Serialize)]
 struct NewsSourceRefresh {
@@ -237,52 +294,53 @@ pub(crate) async fn api_news_rag_impl(
     } else {
         crate::external_data::Market::Global
     };
-    let cached_news = read_news_cache_items_for_market(&cache_path, cache_market)?;
-    let mut news_result = if is_hk {
-        fetch_hk_news_items(&related_stocks, days, Some(&payload), &cached_news).await
-    } else if mobile_fast {
-        fetch_android_short_news_items(&related_stocks, &relations, days, Some(&payload)).await
-    } else {
-        fetch_news_items(
-            &related_stocks,
-            &relations,
-            days,
-            Some(&payload),
-            Some(&watchlist_stocks),
-            include_public_sources,
-        )
-        .await
+    let read_path = cache_path.clone();
+    let cached_news = crate::runtime::run_io_bound("news cache read", move || {
+        read_news_cache_items_for_market(&read_path, cache_market)
+    })
+    .await
+    .map_err(|error| format!("读取新闻缓存任务失败：{error}"))??;
+    let main_fetch = async {
+        let mut result = if is_hk {
+            fetch_hk_news_items(&related_stocks, days, Some(&payload), &cached_news).await
+        } else if mobile_fast {
+            fetch_android_short_news_items(&related_stocks, &relations, days, Some(&payload)).await
+        } else {
+            fetch_news_items(
+                &related_stocks,
+                &relations,
+                days,
+                Some(&payload),
+                Some(&watchlist_stocks),
+                include_public_sources,
+            )
+            .await
+        };
+        if !is_hk {
+            enrich_cn_news_result(&mut result, &payload, &cached_news, &related_codes, days).await;
+        }
+        result
     };
-    if !is_hk {
-        enrich_cn_news_result(
-            &mut news_result,
-            &payload,
-            &cached_news,
-            &related_codes,
-            days,
-        )
-        .await;
-    }
+    let us_brief_fetch = async {
+        if include_us_market_brief {
+            Some(fetch_us_market_brief(Some(&payload)).await)
+        } else {
+            None
+        }
+    };
+    let (news_result, us_market_brief) = futures::join!(main_fetch, us_brief_fetch);
     let refresh_report = news_result.refresh_report();
-    let us_market_brief = if include_us_market_brief {
-        Some(fetch_us_market_brief().await)
-    } else {
-        None
-    };
     let NewsFetchResult {
         items: fetched,
         notes: adapter_notes,
         ..
     } = news_result;
-    let merged_cache = merge_into_news_cache_for_market(
-        &cache_path,
-        fetched,
-        if is_hk {
-            crate::external_data::Market::HongKong
-        } else {
-            crate::external_data::Market::Global
-        },
-    )?;
+    let merge_path = cache_path.clone();
+    let merged_cache = crate::runtime::run_io_bound("news cache merge", move || {
+        merge_into_news_cache_for_market(&merge_path, fetched, cache_market)
+    })
+    .await
+    .map_err(|error| format!("写入新闻缓存任务失败：{error}"))??;
     let evidence = query_evidence(&merged_cache, &related_codes, days, max_items);
 
     let base_findings = if stock_only {
@@ -371,7 +429,8 @@ fn is_debug_news_note(note: &str) -> bool {
         || note.starts_with("未接入模型")
         || note.starts_with("没有可分析目标")
         || note.starts_with("消息缓存:")
-        || note.contains("news-cache.json")
+        || note.starts_with("消息缓存：")
+        || note.contains("news-cache")
         || note.contains("GP_NEWS_ENABLE_TRADITIONAL_MEDIA")
 }
 
@@ -515,7 +574,7 @@ async fn fetch_android_short_news_items(
     network_payload: Option<&Value>,
 ) -> NewsFetchResult {
     let client = match build_http_client_with_proxy(
-        "Mozilla/5.0 GuXuanYou/0.3 android-news-short",
+        NEWS_HTTP_USER_AGENT,
         Duration::from_secs(NEWS_ANDROID_TIMEOUT_SECS),
         network_payload,
     ) {
@@ -526,75 +585,51 @@ async fn fetch_android_short_news_items(
             ))
         }
     };
+    let allow_ps = allows_powershell_fallback(network_payload);
     let short_stocks = stocks.iter().take(1).cloned().collect::<Vec<_>>();
     let mut notes = Vec::new();
     let mut items = Vec::new();
     notes.push("Android short news source enabled: Eastmoney Guba, Eastmoney search, Sina stock news, THS F10.".to_string());
 
     // Four independent, additive sources — fetch them concurrently and merge in fixed order.
-    let (guba_result, eastmoney_result, sina_result, ths_result) = futures::join!(
-        fetch_guba_community(&client, &short_stocks, relations, days),
-        fetch_eastmoney_stock_news(&client, &short_stocks, relations, days),
-        fetch_sina_stock_news(&client, &short_stocks, relations, days),
-        fetch_ths_stock_news(&client, &short_stocks, relations, days),
+    let (guba_batch, eastmoney_batch, sina_batch, ths_batch) = futures::join!(
+        fetch_guba_community_batch(
+            &client,
+            &short_stocks,
+            relations,
+            days,
+            allow_ps,
+            network_payload
+        ),
+        fetch_eastmoney_stock_news_batch(&client, &short_stocks, relations, days, allow_ps),
+        fetch_sina_stock_news_batch(&client, &short_stocks, relations, days, allow_ps),
+        fetch_ths_stock_news_batch(&client, &short_stocks, relations, days, allow_ps),
     );
     let sources = vec![
-        news_source_refresh("eastmoney_guba", "东方财富股吧", &guba_result),
-        news_source_refresh("eastmoney", "东方财富", &eastmoney_result),
-        news_source_refresh("sina_finance", "新浪财经", &sina_result),
-        news_source_refresh("ths_f10", "同花顺", &ths_result),
+        guba_batch.to_refresh("eastmoney_guba", "东方财富股吧"),
+        eastmoney_batch.to_refresh("eastmoney", "东方财富"),
+        sina_batch.to_refresh("sina_finance", "新浪财经"),
+        ths_batch.to_refresh("ths_f10", "同花顺"),
     ];
-    match guba_result {
-        Ok(guba_items) => {
-            notes.push(format!(
-                "Android short source Eastmoney Guba returned {} items.",
-                guba_items.len()
-            ));
-            items.extend(guba_items);
+    for (label, batch) in [
+        ("Eastmoney Guba", guba_batch),
+        ("Eastmoney stock news", eastmoney_batch),
+        ("Sina stock news", sina_batch),
+        ("THS F10", ths_batch),
+    ] {
+        match batch.as_result() {
+            Ok(source_items) => {
+                notes.push(format!(
+                    "Android short source {label} returned {} items.",
+                    source_items.len()
+                ));
+                items.extend(batch.items);
+            }
+            Err(error) => notes.push(format!(
+                "Android short source {label} failed: {}",
+                limit_chars(&error, 160)
+            )),
         }
-        Err(error) => notes.push(format!(
-            "Android short source Eastmoney Guba failed: {}",
-            limit_chars(&error, 160)
-        )),
-    }
-    match eastmoney_result {
-        Ok(news_items) => {
-            notes.push(format!(
-                "Android short source Eastmoney stock news returned {} items.",
-                news_items.len()
-            ));
-            items.extend(news_items);
-        }
-        Err(error) => notes.push(format!(
-            "Android short source Eastmoney stock news failed: {}",
-            limit_chars(&error, 160)
-        )),
-    }
-    match sina_result {
-        Ok(news_items) => {
-            notes.push(format!(
-                "Android short source Sina stock news returned {} items.",
-                news_items.len()
-            ));
-            items.extend(news_items);
-        }
-        Err(error) => notes.push(format!(
-            "Android short source Sina stock news failed: {}",
-            limit_chars(&error, 160)
-        )),
-    }
-    match ths_result {
-        Ok(news_items) => {
-            notes.push(format!(
-                "Android short source THS F10 returned {} items.",
-                news_items.len()
-            ));
-            items.extend(news_items);
-        }
-        Err(error) => notes.push(format!(
-            "Android short source THS F10 failed: {}",
-            limit_chars(&error, 160)
-        )),
     }
 
     NewsFetchResult {
@@ -612,7 +647,7 @@ async fn fetch_hk_news_items(
     cached: &[Value],
 ) -> NewsFetchResult {
     let client = match build_http_client_with_proxy(
-        "Mozilla/5.0 GuXuanYou/0.4 hk-news-rag",
+        NEWS_HTTP_USER_AGENT,
         Duration::from_secs(NEWS_TIMEOUT_SECS),
         network_payload,
     ) {
@@ -623,18 +658,18 @@ async fn fetch_hk_news_items(
             ));
         }
     };
-    let (sina, eastmoney) = futures::join!(
-        fetch_sina_stock_news(&client, stocks, &[], days),
-        fetch_eastmoney_stock_news(&client, stocks, &[], days),
+    let (sina_batch, eastmoney_batch) = futures::join!(
+        fetch_sina_stock_news_batch(&client, stocks, &[], days, false),
+        fetch_eastmoney_stock_news_batch(&client, stocks, &[], days, false),
     );
     let sources = vec![
-        news_source_refresh("sina_hk", "新浪财经", &sina),
-        news_source_refresh("eastmoney_hk", "东方财富", &eastmoney),
+        sina_batch.to_refresh("sina_hk", "新浪财经"),
+        eastmoney_batch.to_refresh("eastmoney_hk", "东方财富"),
     ];
     let mut items = Vec::new();
     let mut notes = Vec::new();
-    for (source, result) in [("Sina", sina), ("Eastmoney", eastmoney)] {
-        match result {
+    for (source, batch) in [("Sina", sina_batch), ("Eastmoney", eastmoney_batch)] {
+        match batch.as_result() {
             Ok(source_items) if source_items.is_empty() => {
                 notes.push(format!("HK {source} news returned no usable items."));
             }
@@ -643,7 +678,7 @@ async fn fetch_hk_news_items(
                     "HK {source} news returned {} usable items.",
                     source_items.len()
                 ));
-                items.extend(source_items);
+                items.extend(batch.items);
             }
             Err(error) => notes.push(format!(
                 "HK {source} news refresh failed; cached results remain available: {}",
@@ -699,7 +734,7 @@ async fn fetch_news_items(
     include_public_sources: bool,
 ) -> NewsFetchResult {
     let client = match build_http_client_with_proxy(
-        "Mozilla/5.0 GuXuanYou/0.3 news-rag",
+        NEWS_HTTP_USER_AGENT,
         Duration::from_secs(NEWS_TIMEOUT_SECS),
         network_payload,
     ) {
@@ -707,6 +742,12 @@ async fn fetch_news_items(
         Err(error) => {
             return NewsFetchResult::failed_connection(format!("创建新闻 HTTP 客户端失败：{error}"))
         }
+    };
+    let allow_ps = allows_powershell_fallback(network_payload);
+    let public_client = if include_public_sources {
+        build_public_source_client(NEWS_TIMEOUT_SECS, network_payload).ok()
+    } else {
+        None
     };
     let mut notes = Vec::new();
     let mut items = Vec::new();
@@ -717,52 +758,90 @@ async fn fetch_news_items(
     let ths_enabled = traditional_enabled && env_bool("GP_NEWS_ENABLE_THS", true);
     let eastmoney_enabled =
         env_bool("GP_NEWS_ENABLE_EASTMONEY", true) || env_bool("GP_NEWS_ENABLE_AKSHARE", true);
+    let policy_stocks = watchlist_payload
+        .map(|items| items.as_slice())
+        .filter(|items| !items.is_empty())
+        .unwrap_or(stocks);
 
-    // Independent, additive sources — fetch every enabled one concurrently, process in fixed order.
-    let (guba_result, sina_result, ths_result, eastmoney_result) = futures::join!(
+    // Independent, additive sources — fetch stock sources and public sources concurrently, process in fixed order.
+    let (
+        guba_batch,
+        sina_batch,
+        ths_batch,
+        eastmoney_batch,
+        policy_result,
+        media_result,
+    ) = futures::join!(
         async {
             if guba_enabled {
-                Some(fetch_guba_community(&client, stocks, relations, days).await)
+                Some(
+                    fetch_guba_community_batch(
+                        &client,
+                        stocks,
+                        relations,
+                        days,
+                        allow_ps,
+                        network_payload,
+                    )
+                    .await,
+                )
             } else {
                 None
             }
         },
         async {
             if sina_enabled {
-                Some(fetch_sina_stock_news(&client, stocks, relations, days).await)
+                Some(fetch_sina_stock_news_batch(&client, stocks, relations, days, allow_ps).await)
             } else {
                 None
             }
         },
         async {
             if ths_enabled {
-                Some(fetch_ths_stock_news(&client, stocks, relations, days).await)
+                Some(fetch_ths_stock_news_batch(&client, stocks, relations, days, allow_ps).await)
             } else {
                 None
             }
         },
         async {
             if eastmoney_enabled {
-                Some(fetch_eastmoney_stock_news(&client, stocks, relations, days).await)
+                Some(
+                    fetch_eastmoney_stock_news_batch(&client, stocks, relations, days, allow_ps)
+                        .await,
+                )
+            } else {
+                None
+            }
+        },
+        async {
+            if let Some(ref pub_client) = public_client {
+                Some(fetch_public_policy_sources(pub_client, policy_stocks, days, allow_ps).await)
+            } else {
+                None
+            }
+        },
+        async {
+            if let Some(ref pub_client) = public_client {
+                Some(fetch_public_media_sources(pub_client, policy_stocks, days, allow_ps).await)
             } else {
                 None
             }
         },
     );
     let mut sources = Vec::new();
-    for (id, name, result) in [
-        ("eastmoney_guba", "东方财富股吧", guba_result.as_ref()),
-        ("sina_finance", "新浪财经", sina_result.as_ref()),
-        ("ths_f10", "同花顺", ths_result.as_ref()),
-        ("eastmoney", "东方财富", eastmoney_result.as_ref()),
+    for (id, name, batch) in [
+        ("eastmoney_guba", "东方财富股吧", guba_batch.as_ref()),
+        ("sina_finance", "新浪财经", sina_batch.as_ref()),
+        ("ths_f10", "同花顺", ths_batch.as_ref()),
+        ("eastmoney", "东方财富", eastmoney_batch.as_ref()),
     ] {
-        if let Some(result) = result {
-            sources.push(news_source_refresh(id, name, result));
+        if let Some(batch) = batch {
+            sources.push(batch.to_refresh(id, name));
         }
     }
 
-    if let Some(result) = guba_result {
-        match result {
+    if let Some(batch) = guba_batch {
+        match batch.as_result() {
             Ok(guba_items) => {
                 if guba_items.is_empty() {
                     notes.push("已尝试东方财富股吧社区抓取，当前窗口未命中讨论。".to_string());
@@ -771,7 +850,7 @@ async fn fetch_news_items(
                         "已通过东方财富股吧抓取并缓存 {} 条社区讨论；社区内容仅作情绪/传闻信号。",
                         guba_items.len()
                     ));
-                    items.extend(guba_items);
+                    items.extend(batch.items);
                 }
             }
             Err(error) => notes.push(format!(
@@ -787,8 +866,8 @@ async fn fetch_news_items(
     }
 
     if traditional_enabled {
-        if let Some(result) = sina_result {
-            match result {
+        if let Some(batch) = sina_batch {
+            match batch.as_result() {
                 Ok(news_items) => {
                     if news_items.is_empty() {
                         notes.push("\u{5df2}\u{5c1d}\u{8bd5}\u{65b0}\u{6d6a}\u{8d22}\u{7ecf}\u{4e2a}\u{80a1}\u{8d44}\u{8baf}\u{6293}\u{53d6}\u{ff0c}\u{5f53}\u{524d}\u{7a97}\u{53e3}\u{672a}\u{547d}\u{4e2d}\u{6d88}\u{606f}\u{3002}".to_string());
@@ -797,7 +876,7 @@ async fn fetch_news_items(
                             "\u{5df2}\u{901a}\u{8fc7}\u{65b0}\u{6d6a}\u{8d22}\u{7ecf}\u{4e2a}\u{80a1}\u{8d44}\u{8baf}\u{6293}\u{53d6}\u{5e76}\u{7f13}\u{5b58} {} \u{6761}\u{4f20}\u{7edf}\u{5a92}\u{4f53}\u{6d88}\u{606f}\u{3002}",
                             news_items.len()
                         ));
-                        items.extend(news_items);
+                        items.extend(batch.items);
                     }
                 }
                 Err(error) => notes.push(format!(
@@ -806,8 +885,8 @@ async fn fetch_news_items(
                 )),
             }
         }
-        if let Some(result) = ths_result {
-            match result {
+        if let Some(batch) = ths_batch {
+            match batch.as_result() {
                 Ok(news_items) => {
                     if news_items.is_empty() {
                         notes.push("\u{5df2}\u{5c1d}\u{8bd5}\u{540c}\u{82b1}\u{987a} F10 \u{8d44}\u{8baf}\u{6293}\u{53d6}\u{ff0c}\u{5f53}\u{524d}\u{7a97}\u{53e3}\u{672a}\u{547d}\u{4e2d}\u{6d88}\u{606f}\u{3002}".to_string());
@@ -816,7 +895,7 @@ async fn fetch_news_items(
                             "\u{5df2}\u{901a}\u{8fc7}\u{540c}\u{82b1}\u{987a} F10 \u{8d44}\u{8baf}\u{6293}\u{53d6}\u{5e76}\u{7f13}\u{5b58} {} \u{6761}\u{4f20}\u{7edf}\u{5a92}\u{4f53}\u{6d88}\u{606f}\u{3002}",
                             news_items.len()
                         ));
-                        items.extend(news_items);
+                        items.extend(batch.items);
                     }
                 }
                 Err(error) => notes.push(format!(
@@ -829,8 +908,8 @@ async fn fetch_news_items(
         notes.push("\u{4f20}\u{7edf}\u{8d22}\u{7ecf}\u{5a92}\u{4f53}\u{6293}\u{53d6}\u{5df2}\u{5173}\u{95ed}\u{ff1b}\u{53ef}\u{8bbe}\u{7f6e} GP_NEWS_ENABLE_TRADITIONAL_MEDIA=true \u{540e}\u{91cd}\u{65b0}\u{542f}\u{7528}\u{3002}".to_string());
     }
 
-    if let Some(result) = eastmoney_result {
-        match result {
+    if let Some(batch) = eastmoney_batch {
+        match batch.as_result() {
             Ok(news_items) => {
                 if news_items.is_empty() {
                     notes.push("已尝试东方财富个股新闻接口抓取，当前窗口未命中消息。".to_string());
@@ -839,7 +918,7 @@ async fn fetch_news_items(
                         "已通过东方财富个股新闻接口抓取并缓存 {} 条消息。",
                         news_items.len()
                     ));
-                    items.extend(news_items);
+                    items.extend(batch.items);
                 }
             }
             Err(error) => notes.push(format!(
@@ -854,15 +933,7 @@ async fn fetch_news_items(
         );
     }
 
-    if include_public_sources {
-        let policy_stocks = watchlist_payload
-            .map(|items| items.as_slice())
-            .filter(|items| !items.is_empty())
-            .unwrap_or(stocks);
-        let (policy_result, media_result) = futures::join!(
-            fetch_public_policy_sources(&client, policy_stocks, days),
-            fetch_public_media_sources(&client, policy_stocks, days),
-        );
+    if let (Some(policy_result), Some(media_result)) = (policy_result, media_result) {
         let (policy_items, policy_errors, policy_successes) = policy_result;
         let (media_items, media_errors, media_successes) = media_result;
         sources.push(NewsSourceRefresh {
@@ -927,6 +998,7 @@ async fn fetch_public_policy_sources(
     client: &reqwest::Client,
     watchlist: &[Value],
     days: i64,
+    allow_powershell_fallback: bool,
 ) -> (Vec<Value>, Vec<String>, usize) {
     let urls = configured_urls_with_defaults(
         "GP_NEWS_POLICY_URLS",
@@ -938,13 +1010,22 @@ async fn fetch_public_policy_sources(
             "https://www.csrc.gov.cn/csrc/c100028/common_list.shtml",
         ],
     );
-    fetch_public_sources(client, &urls, SOURCE_TIER_POLICY_OFFICIAL, watchlist, days).await
+    fetch_public_sources(
+        client,
+        &urls,
+        SOURCE_TIER_POLICY_OFFICIAL,
+        watchlist,
+        days,
+        allow_powershell_fallback,
+    )
+    .await
 }
 
 async fn fetch_public_media_sources(
     client: &reqwest::Client,
     watchlist: &[Value],
     days: i64,
+    allow_powershell_fallback: bool,
 ) -> (Vec<Value>, Vec<String>, usize) {
     let urls = configured_urls_with_defaults(
         "GP_NEWS_MEDIA_URLS",
@@ -956,7 +1037,15 @@ async fn fetch_public_media_sources(
             "https://www.cs.com.cn/",
         ],
     );
-    fetch_public_sources(client, &urls, SOURCE_TIER_NEWS_MEDIA, watchlist, days).await
+    fetch_public_sources(
+        client,
+        &urls,
+        SOURCE_TIER_NEWS_MEDIA,
+        watchlist,
+        days,
+        allow_powershell_fallback,
+    )
+    .await
 }
 
 async fn fetch_public_sources(
@@ -965,6 +1054,7 @@ async fn fetch_public_sources(
     source_tier: &str,
     watchlist: &[Value],
     days: i64,
+    allow_powershell_fallback: bool,
 ) -> (Vec<Value>, Vec<String>, usize) {
     let cutoff = cutoff_epoch_millis(days);
     let mut items = Vec::new();
@@ -975,18 +1065,27 @@ async fn fetch_public_sources(
         .iter()
         .take(20)
         .filter_map(|url| match validate_public_source_url(url) {
-            Ok(_) => Some(url),
+            Ok(_) => Some(url.clone()),
             Err(error) => {
                 errors.push(format!("{url}: {error}"));
                 None
             }
         })
         .collect::<Vec<_>>();
-    let results = futures::future::join_all(
-        valid_urls
-            .into_iter()
-            .map(|url| async move { (url, http_get_text(client, url).await) }),
-    )
+    let results = futures::stream::iter(valid_urls.into_iter().map(|url| async move {
+        let fetched = http_get_text_with_policy(
+            client,
+            &url,
+            "",
+            NEWS_TIMEOUT_SECS,
+            allow_powershell_fallback,
+            false,
+        )
+        .await;
+        (url, fetched)
+    }))
+    .buffer_unordered(NEWS_PUBLIC_FETCH_CONCURRENCY)
+    .collect::<Vec<_>>()
     .await;
     for (url, body_result) in results {
         let body = match body_result {
@@ -996,12 +1095,12 @@ async fn fetch_public_sources(
                 continue;
             }
         };
-        let source_name = source_tier_name(url);
+        let source_name = source_tier_name(&url);
         successful_requests += 1;
         let parsed = if looks_like_feed(&body) || url.contains("mode=rss") {
             parse_public_feed(&body, &source_name, source_tier, max_items)
         } else {
-            parse_public_html_list(&body, url, &source_name, source_tier, max_items)
+            parse_public_html_list(&body, &url, &source_name, source_tier, max_items)
         };
         for item in parsed {
             if published_item_epoch(&item).is_some_and(|published| published >= cutoff) {
@@ -1019,42 +1118,6 @@ fn configured_urls_with_defaults(env_name: &str, defaults: &[&str]) -> Vec<Strin
     let mut seen = HashSet::new();
     urls.retain(|url| seen.insert(url.clone()));
     urls
-}
-
-fn validate_public_source_url(raw: &str) -> Result<reqwest::Url, String> {
-    let url = reqwest::Url::parse(raw.trim()).map_err(|_| "URL 格式不正确".to_string())?;
-    if url.scheme() != "https" {
-        return Err("只允许 HTTPS 来源".to_string());
-    }
-    if !url.username().is_empty() || url.password().is_some() {
-        return Err("来源 URL 不能包含凭据".to_string());
-    }
-    let host = url
-        .host_str()
-        .ok_or_else(|| "来源 URL 缺少主机名".to_string())?;
-    if host.eq_ignore_ascii_case("localhost")
-        || host.eq_ignore_ascii_case("localhost.localdomain")
-        || host.ends_with(".local")
-    {
-        return Err("来源主机不允许使用本机或本地域名".to_string());
-    }
-    if let Ok(ip) = host.parse::<IpAddr>() {
-        let blocked = match ip {
-            IpAddr::V4(ip) => {
-                ip.is_loopback() || ip.is_private() || ip.is_link_local() || ip.is_unspecified()
-            }
-            IpAddr::V6(ip) => {
-                ip.is_loopback()
-                    || ip.is_unique_local()
-                    || ip.is_unicast_link_local()
-                    || ip.is_unspecified()
-            }
-        };
-        if blocked {
-            return Err("来源主机不允许使用内网地址".to_string());
-        }
-    }
-    Ok(url)
 }
 
 fn source_tier_name(url: &str) -> String {
@@ -1082,18 +1145,31 @@ fn looks_like_feed(body: &str) -> bool {
     lower.contains("<rss") || lower.contains("<feed") || lower.contains("<channel")
 }
 
+fn find_open_tag_start(lower: &str, tag: &str) -> Option<usize> {
+    let open = format!("<{tag}");
+    let mut offset = 0usize;
+    while let Some(pos) = lower[offset..].find(&open) {
+        let candidate = offset + pos;
+        let next = lower.as_bytes().get(candidate + open.len()).copied();
+        if matches!(next, Some(b'>' | b'/' | b' ' | b'\t' | b'\r' | b'\n')) {
+            return Some(candidate);
+        }
+        offset = candidate + open.len();
+    }
+    None
+}
+
 fn parse_public_feed(body: &str, source_name: &str, source_tier: &str, limit: usize) -> Vec<Value> {
     let mut items = Vec::new();
     let lower = body.to_ascii_lowercase();
-    let container = if lower.contains("<item") {
+    let container = if find_open_tag_start(&lower, "item").is_some() {
         "item"
     } else {
         "entry"
     };
-    let open_tag = format!("<{container}");
     let close_tag = format!("</{container}>");
     let mut cursor = 0usize;
-    while let Some(relative_start) = lower[cursor..].find(&open_tag) {
+    while let Some(relative_start) = find_open_tag_start(&lower[cursor..], container) {
         let start = cursor + relative_start;
         let Some(relative_end) = lower[start..].find(&close_tag) else {
             break;
@@ -1115,21 +1191,18 @@ fn parse_public_feed(body: &str, source_name: &str, source_tier: &str, limit: us
             .or_else(|| extract_tag_text(fragment, "updated"))
             .as_deref()
             .and_then(parse_public_source_time);
-        items.push(classify_policy_item(
-            json!({
-                "title": title,
-                "summary": summary,
-                "source": source_name,
-                "source_tier": source_tier,
-                "published_at": published_at,
-                "url": url.clone(),
-                "stock_codes": [],
-                "relation_types": [],
-                "sentiment": "uncertain",
-                "fetched_at_epoch_ms": epoch_millis()
-            }),
-            &[],
-        ));
+        items.push(news_item(json!({
+            "title": title,
+            "summary": summary,
+            "source": source_name,
+            "source_tier": normalize_public_source_tier(source_tier),
+            "published_at": published_at,
+            "url": url,
+            "stock_codes": [],
+            "relation_types": [],
+            "sentiment": "uncertain",
+            "fetched_at_epoch_ms": epoch_millis()
+        })));
         cursor = end;
         if items.len() >= limit {
             break;
@@ -1140,8 +1213,7 @@ fn parse_public_feed(body: &str, source_name: &str, source_tier: &str, limit: us
 
 fn extract_tag_attribute(fragment: &str, tag: &str, attribute: &str) -> Option<String> {
     let lower = fragment.to_ascii_lowercase();
-    let marker = format!("<{tag}");
-    let start = lower.find(&marker)?;
+    let start = find_open_tag_start(&lower, tag)?;
     let end = fragment[start..].find('>')? + start;
     extract_first_attr_value(&fragment[start..=end], attribute)
 }
@@ -1155,6 +1227,9 @@ fn parse_public_html_list(
 ) -> Vec<Value> {
     let document = Html::parse_document(body);
     let Ok(selector) = Selector::parse("a") else {
+        return Vec::new();
+    };
+    let Ok(anchor_href_selector) = Selector::parse("a[href]") else {
         return Vec::new();
     };
     let mut items = Vec::new();
@@ -1180,7 +1255,15 @@ fn parse_public_html_list(
             None => anchor
                 .ancestors()
                 .filter_map(ElementRef::wrap)
+                .take(2)
                 .find_map(|element| {
+                    let tag = element.value().name();
+                    if matches!(tag, "html" | "body" | "main" | "section" | "ul" | "ol" | "table" | "tbody" | "nav" | "header" | "footer") {
+                        return None;
+                    }
+                    if element.select(&anchor_href_selector).take(3).count() > 2 {
+                        return None;
+                    }
                     let context = clean_html(&element.text().collect::<Vec<_>>().join(" "));
                     extract_sina_news_time(&context)
                 })
@@ -1190,21 +1273,18 @@ fn parse_public_html_list(
         let Some(published_at) = published_at else {
             continue;
         };
-        items.push(classify_policy_item(
-            json!({
-                "title": title,
-                "summary": title,
-                "source": source_name,
-                "source_tier": source_tier,
-                "published_at": published_at,
-                "url": url,
-                "stock_codes": [],
-                "relation_types": [],
-                "sentiment": "uncertain",
-                "fetched_at_epoch_ms": epoch_millis()
-            }),
-            &[],
-        ));
+        items.push(news_item(json!({
+            "title": title,
+            "summary": title,
+            "source": source_name,
+            "source_tier": normalize_public_source_tier(source_tier),
+            "published_at": published_at,
+            "url": url,
+            "stock_codes": [],
+            "relation_types": [],
+            "sentiment": "uncertain",
+            "fetched_at_epoch_ms": epoch_millis()
+        })));
         if items.len() >= limit {
             break;
         }
@@ -1214,8 +1294,7 @@ fn parse_public_html_list(
 
 fn extract_tag_text(fragment: &str, tag: &str) -> Option<String> {
     let lower = fragment.to_ascii_lowercase();
-    let open = format!("<{tag}");
-    let start = lower.find(&open)?;
+    let start = find_open_tag_start(&lower, tag)?;
     let content_start = fragment[start..].find('>')? + start + 1;
     let close = format!("</{tag}>");
     let content_end = lower[content_start..].find(&close)? + content_start;
@@ -1270,9 +1349,11 @@ fn classify_policy_item(mut item: Value, watchlist: &[Value]) -> Value {
         else {
             continue;
         };
-        let name = stock.get("name").and_then(Value::as_str).unwrap_or("");
+        let name = stock.get("name").and_then(Value::as_str).unwrap_or("").trim();
         let digits = code_digits(&code).unwrap_or_default();
-        if (!name.is_empty() && text.contains(name)) || normalized.contains(&digits) {
+        if (!name.is_empty() && text.contains(name))
+            || (!digits.is_empty() && contains_isolated_digits(&normalized, &digits))
+        {
             mapped.push(code);
         }
     }
@@ -1293,7 +1374,7 @@ fn classify_policy_item(mut item: Value, watchlist: &[Value]) -> Value {
                 .and_then(Value::as_str)
                 .unwrap_or("")
                 .trim();
-            if industry.len() >= 2 && text.contains(industry) {
+            if industry.chars().count() >= 2 && text.contains(industry) {
                 mapped.push(code);
                 if !tags.iter().any(|tag| tag == industry) {
                     tags.push(industry.to_string());
@@ -1315,7 +1396,7 @@ fn classify_policy_item(mut item: Value, watchlist: &[Value]) -> Value {
                     .into_iter()
                     .filter_map(|key| stock.get(key).and_then(Value::as_str))
                     .map(str::trim)
-                    .filter(|value| value.len() >= 2)
+                    .filter(|value| value.chars().count() >= 2)
                     .collect::<Vec<_>>();
                 if let Some(region) = regions.into_iter().find(|region| text.contains(region)) {
                     mapped.push(code);
@@ -1382,18 +1463,31 @@ fn source_rank(value: &str) -> u8 {
     }
 }
 
-async fn fetch_us_market_brief() -> Value {
+fn contains_isolated_digits(text: &str, digits: &str) -> bool {
+    if digits.is_empty() {
+        return false;
+    }
+    text.match_indices(digits).any(|(start, matched)| {
+        let before = text[..start].chars().next_back();
+        let after = text[start + matched.len()..].chars().next();
+        !before.is_some_and(|ch| ch.is_ascii_digit())
+            && !after.is_some_and(|ch| ch.is_ascii_digit())
+    })
+}
+
+async fn fetch_us_market_brief(network_payload: Option<&Value>) -> Value {
     let client = match build_http_client_with_proxy(
-        "Mozilla/5.0 GuXuanYou/0.3 us-market-brief",
+        NEWS_HTTP_USER_AGENT,
         Duration::from_secs(env_usize("GP_NEWS_US_MARKET_TIMEOUT_SECS", 5, 2, 15) as u64),
-        None,
+        network_payload,
     ) {
         Ok(client) => client,
         Err(error) => {
             return unavailable_us_market_brief(format!("创建美股行情 HTTP 客户端失败：{error}"))
         }
     };
-    match fetch_sina_us_market_brief(&client).await {
+    let allow_ps = allows_powershell_fallback(network_payload);
+    match fetch_sina_us_market_brief(&client, allow_ps).await {
         Ok(brief) => brief,
         Err(error) => unavailable_us_market_brief(format!(
             "新浪财经全球指数暂不可用：{}",
@@ -1402,13 +1496,18 @@ async fn fetch_us_market_brief() -> Value {
     }
 }
 
-async fn fetch_sina_us_market_brief(client: &reqwest::Client) -> Result<Value, String> {
+async fn fetch_sina_us_market_brief(
+    client: &reqwest::Client,
+    allow_powershell_fallback: bool,
+) -> Result<Value, String> {
     let url = "https://hq.sinajs.cn/list=gb_dji,gb_ixic,gb_inx,gb_vix";
-    let text = http_get_text_with_headers_timeout(
+    let text = http_get_text_with_policy(
         client,
         url,
         "https://finance.sina.com.cn/",
         env_usize("GP_NEWS_US_MARKET_TIMEOUT_SECS", 5, 2, 15) as u64,
+        allow_powershell_fallback,
+        true,
     )
     .await
     .map_err(|error| format!("Sina US market request failed: {error}"))?;
@@ -1569,108 +1668,235 @@ fn parse_f64_field(value: Option<&str>) -> Option<f64> {
     }
 }
 
-async fn fetch_guba_community(
+fn looks_like_waf_challenge(html: &str) -> bool {
+    let lower = html.to_ascii_lowercase();
+    html.len() >= 120
+        && (lower.contains("captcha")
+            || lower.contains("安全验证")
+            || lower.contains("访问受限")
+            || lower.contains("访问频率")
+            || lower.contains("反爬虫")
+            || lower.contains("403 forbidden")
+            || lower.contains("cf-challenge"))
+}
+
+async fn fetch_guba_community_batch(
     client: &reqwest::Client,
     stocks: &[Value],
     relations: &[Value],
     days: i64,
-) -> Result<Vec<Value>, String> {
-    let mut items = Vec::new();
+    allow_powershell_fallback: bool,
+    network_payload: Option<&Value>,
+) -> SourceBatchOutcome {
+    let mut outcome = SourceBatchOutcome::default();
     let cutoff = cutoff_epoch_millis(days);
     let relation_map = relation_map(relations);
     let max_stocks = env_usize("GP_NEWS_GUBA_MAX_STOCKS", 6, 0, 50);
     let max_posts = env_usize("GP_NEWS_GUBA_MAX_POSTS", 5, 0, 50);
-    for stock in stocks.iter().take(max_stocks) {
-        let Some(code) = stock
-            .get("code")
-            .and_then(Value::as_str)
-            .and_then(normalize_stock_code)
-        else {
-            continue;
-        };
-        let Some(digits) = code_digits(&code) else {
-            continue;
-        };
-        let url = format!("https://guba.eastmoney.com/list,{digits}.html");
-        let html = http_get_text(client, &url).await?;
-        items.extend(parse_guba_article_list(
-            &html,
-            stock,
-            &relation_map,
-            cutoff,
-            max_posts,
-        ));
-    }
-    for url in configured_urls("GP_NEWS_GUBA_URLS") {
-        let html = http_get_text(client, &url).await?;
-        if let Some(item) = parse_guba_post_article(&html, &url, stocks, &relation_map, cutoff) {
-            items.push(item);
+    let targets = stocks
+        .iter()
+        .take(max_stocks)
+        .filter_map(|stock| {
+            let code = stock
+                .get("code")
+                .and_then(Value::as_str)
+                .and_then(normalize_stock_code)?;
+            let digits = code_digits(&code)?;
+            Some((stock.clone(), code, digits))
+        })
+        .collect::<Vec<_>>();
+    let list_results = futures::stream::iter(targets.into_iter().map(|(stock, code, digits)| {
+        let relation_map = &relation_map;
+        async move {
+            let url = format!("https://guba.eastmoney.com/list,{digits}.html");
+            let html = http_get_text_with_policy(
+                client,
+                &url,
+                "",
+                NEWS_TIMEOUT_SECS,
+                allow_powershell_fallback,
+                true,
+            )
+            .await
+            .map_err(|error| format!("{code}: {error}"))?;
+            if extract_embedded_object(&html, "article_list").is_none()
+                && looks_like_waf_challenge(&html)
+            {
+                return Err(format!("{code}: 东方财富股吧触发访问验证/WAF"));
+            }
+            Ok::<Vec<Value>, String>(parse_guba_article_list(
+                &html,
+                &stock,
+                relation_map,
+                cutoff,
+                max_posts,
+            ))
+        }
+    }))
+    .buffer_unordered(NEWS_STOCK_FETCH_CONCURRENCY)
+    .collect::<Vec<_>>()
+    .await;
+    for result in list_results {
+        match result {
+            Ok(parsed) => {
+                outcome.successful_requests += 1;
+                outcome.items.extend(parsed);
+            }
+            Err(error) => {
+                outcome.failed_requests += 1;
+                outcome.errors.push(error);
+            }
         }
     }
-    Ok(items)
+    let configured = configured_urls("GP_NEWS_GUBA_URLS");
+    let valid_urls = configured
+        .into_iter()
+        .filter_map(|url| match validate_guba_url(&url) {
+            Ok(_) => Some(url),
+            Err(error) => {
+                outcome.failed_requests += 1;
+                outcome.errors.push(format!("{url}: {error}"));
+                None
+            }
+        })
+        .collect::<Vec<_>>();
+    let guba_client = build_guba_source_client(NEWS_TIMEOUT_SECS, network_payload);
+    let extra_results = match guba_client {
+        Ok(ref safe_guba_client) => futures::stream::iter(valid_urls.into_iter().map(|url| {
+            let relation_map = &relation_map;
+            async move {
+                let html = http_get_text_with_policy(
+                    safe_guba_client,
+                    &url,
+                    "",
+                    NEWS_TIMEOUT_SECS,
+                    allow_powershell_fallback,
+                    false,
+                )
+                .await
+                .map_err(|error| format!("{url}: {error}"))?;
+                Ok::<Option<Value>, String>(parse_guba_post_article(
+                    &html,
+                    &url,
+                    stocks,
+                    relation_map,
+                    cutoff,
+                ))
+            }
+        }))
+        .buffer_unordered(NEWS_STOCK_FETCH_CONCURRENCY)
+        .collect::<Vec<_>>()
+        .await,
+        Err(error) => valid_urls
+            .into_iter()
+            .map(|url| Err(format!("{url}: {error}")))
+            .collect(),
+    };
+    for result in extra_results {
+        match result {
+            Ok(item) => {
+                outcome.successful_requests += 1;
+                if let Some(item) = item {
+                    outcome.items.push(item);
+                }
+            }
+            Err(error) => {
+                outcome.failed_requests += 1;
+                outcome.errors.push(error);
+            }
+        }
+    }
+    outcome
 }
 
-async fn fetch_eastmoney_stock_news(
+async fn fetch_eastmoney_stock_news_batch(
     client: &reqwest::Client,
     stocks: &[Value],
     relations: &[Value],
     days: i64,
-) -> Result<Vec<Value>, String> {
-    let mut items = Vec::new();
+    allow_powershell_fallback: bool,
+) -> SourceBatchOutcome {
+    let mut outcome = SourceBatchOutcome::default();
     let cutoff = cutoff_epoch_millis(days);
     let relation_map = relation_map(relations);
-    for stock in stocks.iter().take(8) {
-        let Some(code) = stock
-            .get("code")
-            .and_then(Value::as_str)
-            .and_then(normalize_stock_code)
-        else {
-            continue;
-        };
-        let Some(digits) = code_digits(&code) else {
-            continue;
-        };
-        let is_hk = code.ends_with(".HK");
-        let keyword = if is_hk {
-            format!("HK{digits}")
-        } else {
-            digits.clone()
-        };
-        let callback = format!("jQuery{}_{}", 3510179294063109245u64, epoch_millis());
-        let param = json!({
-            "uid": "", "keyword": keyword, "type": ["cmsArticleWebOld"], "client": "web", "clientType": "web", "clientVersion": "curr",
-            "param": {"cmsArticleWebOld": {"searchScope": "default", "sort": "default", "pageIndex": 1, "pageSize": 10, "preTag": "<em>", "postTag": "</em>"}}
-        }).to_string();
-        let now = epoch_millis().to_string();
-        let mut url = reqwest::Url::parse("https://search-api-web.eastmoney.com/search/jsonp")
-            .map_err(|error| format!("Eastmoney news URL parse failed: {error}"))?;
-        url.query_pairs_mut()
-            .append_pair("cb", &callback)
-            .append_pair("param", &param)
-            .append_pair("_", &now);
-        let referer = format!("https://so.eastmoney.com/news/s?keyword={keyword}");
-        let text =
-            http_get_stock_news_text(client, &code, url.as_str(), &referer, NEWS_TIMEOUT_SECS)
-                .await
-                .map_err(|error| format!("Eastmoney news request failed: {error}"))?;
-        let data =
-            parse_jsonp(&text).ok_or_else(|| "Eastmoney news JSONP parse failed".to_string())?;
-        let rows = data
-            .get("result")
-            .and_then(|value| value.get("cmsArticleWebOld"))
-            .and_then(Value::as_array)
-            .cloned()
-            .unwrap_or_default();
-        let source_url = format!("https://so.eastmoney.com/news/s?keyword={keyword}");
-        items.extend(parse_eastmoney_news_rows(
-            &rows,
-            stock,
-            &relation_map,
-            cutoff,
-            &source_url,
-        ));
+    let targets = stocks
+        .iter()
+        .take(8)
+        .filter_map(|stock| {
+            let code = stock
+                .get("code")
+                .and_then(Value::as_str)
+                .and_then(normalize_stock_code)?;
+            let digits = code_digits(&code)?;
+            Some((stock.clone(), code, digits))
+        })
+        .collect::<Vec<_>>();
+    let results = futures::stream::iter(targets.into_iter().map(|(stock, code, digits)| {
+        let relation_map = &relation_map;
+        async move {
+            let is_hk = code.ends_with(".HK");
+            let keyword = if is_hk {
+                format!("HK{digits}")
+            } else {
+                digits.clone()
+            };
+            let callback = format!("jQuery{}_{}", 3510179294063109245u64, epoch_millis());
+            let param = json!({
+                "uid": "", "keyword": keyword, "type": ["cmsArticleWebOld"], "client": "web", "clientType": "web", "clientVersion": "curr",
+                "param": {"cmsArticleWebOld": {"searchScope": "default", "sort": "default", "pageIndex": 1, "pageSize": 10, "preTag": "<em>", "postTag": "</em>"}}
+            }).to_string();
+            let now = epoch_millis().to_string();
+            let mut url = reqwest::Url::parse("https://search-api-web.eastmoney.com/search/jsonp")
+                .map_err(|error| format!("{code}: Eastmoney news URL parse failed: {error}"))?;
+            url.query_pairs_mut()
+                .append_pair("cb", &callback)
+                .append_pair("param", &param)
+                .append_pair("_", &now);
+            let referer = format!("https://so.eastmoney.com/news/s?keyword={keyword}");
+            let text = http_get_stock_news_text_with_policy(
+                client,
+                &code,
+                url.as_str(),
+                &referer,
+                NEWS_TIMEOUT_SECS,
+                allow_powershell_fallback,
+            )
+            .await
+            .map_err(|error| format!("{code}: Eastmoney news request failed: {error}"))?;
+            let data = parse_jsonp(&text)
+                .ok_or_else(|| format!("{code}: Eastmoney news JSONP parse failed"))?;
+            let rows = data
+                .get("result")
+                .and_then(|value| value.get("cmsArticleWebOld"))
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default();
+            let source_url = format!("https://so.eastmoney.com/news/s?keyword={keyword}");
+            Ok::<Vec<Value>, String>(parse_eastmoney_news_rows(
+                &rows,
+                &stock,
+                relation_map,
+                cutoff,
+                &source_url,
+            ))
+        }
+    }))
+    .buffer_unordered(NEWS_STOCK_FETCH_CONCURRENCY)
+    .collect::<Vec<_>>()
+    .await;
+    for result in results {
+        match result {
+            Ok(parsed) => {
+                outcome.successful_requests += 1;
+                outcome.items.extend(parsed);
+            }
+            Err(error) => {
+                outcome.failed_requests += 1;
+                outcome.errors.push(error);
+            }
+        }
     }
-    Ok(items)
+    outcome
 }
 
 fn parse_eastmoney_news_rows(
@@ -1755,77 +1981,148 @@ fn parse_eastmoney_news_rows(
     items
 }
 
-async fn fetch_sina_stock_news(
+async fn fetch_sina_stock_news_batch(
     client: &reqwest::Client,
     stocks: &[Value],
     relations: &[Value],
     days: i64,
-) -> Result<Vec<Value>, String> {
-    let mut items = Vec::new();
+    allow_powershell_fallback: bool,
+) -> SourceBatchOutcome {
+    let mut outcome = SourceBatchOutcome::default();
     let cutoff = cutoff_epoch_millis(days);
     let relation_map = relation_map(relations);
     let max_stocks = env_usize("GP_NEWS_SINA_MAX_STOCKS", 8, 0, 50);
     let max_items = env_usize("GP_NEWS_SINA_MAX_ITEMS", 24, 0, 100);
-    for stock in stocks.iter().take(max_stocks) {
-        let Some(code) = stock
-            .get("code")
-            .and_then(Value::as_str)
-            .and_then(normalize_stock_code)
-        else {
-            continue;
-        };
-        let Some(symbol) = sina_symbol(&code) else {
-            continue;
-        };
-        let url = format!(
-            "https://vip.stock.finance.sina.com.cn/corp/go.php/vCB_AllNewsStock/symbol/{symbol}.phtml"
-        );
-        let html = http_get_stock_news_text(client, &code, &url, "", NEWS_TIMEOUT_SECS).await?;
-        items.extend(parse_sina_stock_news(
-            &html,
-            stock,
-            &relation_map,
-            cutoff,
-            max_items,
-            Some(&url),
-        ));
+    let targets = stocks
+        .iter()
+        .take(max_stocks)
+        .filter_map(|stock| {
+            let code = stock
+                .get("code")
+                .and_then(Value::as_str)
+                .and_then(normalize_stock_code)?;
+            let symbol = sina_symbol(&code)?;
+            Some((stock.clone(), code, symbol))
+        })
+        .collect::<Vec<_>>();
+    let results = futures::stream::iter(targets.into_iter().map(|(stock, code, symbol)| {
+        let relation_map = &relation_map;
+        async move {
+            let url = format!(
+                "https://vip.stock.finance.sina.com.cn/corp/go.php/vCB_AllNewsStock/symbol/{symbol}.phtml"
+            );
+            let html = http_get_stock_news_text_with_policy(
+                client,
+                &code,
+                &url,
+                "",
+                NEWS_TIMEOUT_SECS,
+                allow_powershell_fallback,
+            )
+            .await
+            .map_err(|error| format!("{code}: {error}"))?;
+            if html.find("class=\"datelist\"").is_none()
+                && html.find("class='datelist'").is_none()
+                && looks_like_waf_challenge(&html)
+            {
+                return Err(format!("{code}: 新浪财经个股页触发访问验证/WAF"));
+            }
+            Ok::<Vec<Value>, String>(parse_sina_stock_news(
+                &html,
+                &stock,
+                relation_map,
+                cutoff,
+                max_items,
+                Some(&url),
+            ))
+        }
+    }))
+    .buffer_unordered(NEWS_STOCK_FETCH_CONCURRENCY)
+    .collect::<Vec<_>>()
+    .await;
+    for result in results {
+        match result {
+            Ok(parsed) => {
+                outcome.successful_requests += 1;
+                outcome.items.extend(parsed);
+            }
+            Err(error) => {
+                outcome.failed_requests += 1;
+                outcome.errors.push(error);
+            }
+        }
     }
-    Ok(items)
+    outcome
 }
 
-async fn fetch_ths_stock_news(
+async fn fetch_ths_stock_news_batch(
     client: &reqwest::Client,
     stocks: &[Value],
     relations: &[Value],
     days: i64,
-) -> Result<Vec<Value>, String> {
-    let mut items = Vec::new();
+    allow_powershell_fallback: bool,
+) -> SourceBatchOutcome {
+    let mut outcome = SourceBatchOutcome::default();
     let cutoff = cutoff_epoch_millis(days);
     let relation_map = relation_map(relations);
     let max_stocks = env_usize("GP_NEWS_THS_MAX_STOCKS", 8, 0, 50);
     let max_items = env_usize("GP_NEWS_THS_MAX_ITEMS", 40, 0, 160);
-    for stock in stocks.iter().take(max_stocks) {
-        let Some(code) = stock
-            .get("code")
-            .and_then(Value::as_str)
-            .and_then(normalize_stock_code)
-        else {
-            continue;
-        };
-        let Some(digits) = code_digits(&code) else {
-            continue;
-        };
-        let url = format!("https://basic.10jqka.com.cn/{digits}/news.html");
-        let html = http_get_text(client, &url).await?;
-        items.extend(parse_ths_linkage_news(
-            &html,
-            stock,
-            &relation_map,
-            cutoff,
-            max_items,
-        ));
+    let targets = stocks
+        .iter()
+        .take(max_stocks)
+        .filter_map(|stock| {
+            let code = stock
+                .get("code")
+                .and_then(Value::as_str)
+                .and_then(normalize_stock_code)?;
+            let digits = code_digits(&code)?;
+            Some((stock.clone(), code, digits))
+        })
+        .collect::<Vec<_>>();
+    let results = futures::stream::iter(targets.into_iter().map(|(stock, code, digits)| {
+        let relation_map = &relation_map;
+        async move {
+            let url = format!("https://basic.10jqka.com.cn/{digits}/news.html");
+            let html = http_get_text_with_policy(
+                client,
+                &url,
+                "",
+                NEWS_TIMEOUT_SECS,
+                allow_powershell_fallback,
+                true,
+            )
+            .await
+            .map_err(|error| format!("{code}: {error}"))?;
+            if extract_hidden_element_text(&html, "linkagedata").is_none()
+                && looks_like_waf_challenge(&html)
+            {
+                return Err(format!("{code}: 同花顺 F10 页面触发访问验证/WAF"));
+            }
+            Ok::<Vec<Value>, String>(parse_ths_linkage_news(
+                &html,
+                &stock,
+                relation_map,
+                cutoff,
+                max_items,
+            ))
+        }
+    }))
+    .buffer_unordered(NEWS_STOCK_FETCH_CONCURRENCY)
+    .collect::<Vec<_>>()
+    .await;
+    for result in results {
+        match result {
+            Ok(parsed) => {
+                outcome.successful_requests += 1;
+                outcome.items.extend(parsed);
+            }
+            Err(error) => {
+                outcome.failed_requests += 1;
+                outcome.errors.push(error);
+            }
+        }
     }
-    Ok(items)
+    outcome
 }
 
 fn parse_sina_stock_news(
@@ -1931,19 +2228,14 @@ fn parse_ths_linkage_news(
         if !stocks_field.trim().is_empty() && !stocks_field.contains(&digits) {
             continue;
         }
-        let published_epoch = row
-            .get("ctime")
-            .and_then(Value::as_u64)
-            .map(|seconds| u128::from(seconds) * 1_000)
-            .unwrap_or_else(epoch_millis);
+        let Some(ctime) = row.get("ctime").and_then(Value::as_u64) else {
+            continue;
+        };
+        let published_epoch = u128::from(ctime) * 1_000;
         if published_epoch < cutoff {
             continue;
         }
-        let published_at = row
-            .get("ctime")
-            .and_then(Value::as_u64)
-            .map(epoch_seconds_to_news_time)
-            .unwrap_or_else(current_iso_like);
+        let published_at = epoch_seconds_to_news_time(ctime);
         let source = row
             .get("source")
             .and_then(Value::as_str)
@@ -1953,8 +2245,11 @@ fn parse_ths_linkage_news(
             .get("curl")
             .or_else(|| row.get("url"))
             .and_then(Value::as_str)
-            .filter(|value| !value.trim().is_empty())
-            .map(str::to_string)
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_string);
+        let source_url = url
+            .clone()
             .unwrap_or_else(|| format!("https://basic.10jqka.com.cn/{digits}/news.html"));
         let author = row
             .get("author")
@@ -1974,6 +2269,7 @@ fn parse_ths_linkage_news(
             "published_at": published_at,
             "published_at_epoch_ms": published_epoch,
             "url": url,
+            "source_url": source_url,
             "stock_codes": [code.clone()],
             "industries": industry.clone(),
             "relation_types": relation_map.get(&code).cloned().unwrap_or_default(),
@@ -2017,14 +2313,16 @@ fn parse_guba_article_list(
         if title.is_empty() {
             continue;
         }
-        let published_at = parse_news_time(
-            row.get("post_publish_time")
-                .or_else(|| row.get("post_display_time"))
-                .and_then(Value::as_str)
-                .unwrap_or(""),
-        );
-        let published_epoch = parse_time_epoch_millis(&published_at).unwrap_or_else(epoch_millis);
-        if published_epoch < cutoff {
+        let raw_time = row
+            .get("post_publish_time")
+            .or_else(|| row.get("post_display_time"))
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        let published_at = parse_news_time(raw_time);
+        let Some(published_epoch) = parse_time_epoch_millis(&published_at) else {
+            continue;
+        };
+        if raw_time.trim().is_empty() || published_epoch < cutoff {
             continue;
         }
         let Some(code) = row
@@ -2045,17 +2343,17 @@ fn parse_guba_article_list(
                     .map(str::to_string)
             })
             .unwrap_or_default();
+        let digits = code_digits(&code).unwrap_or_default();
         let url = if post_id.trim().is_empty() {
-            format!(
-                "https://guba.eastmoney.com/list,{}.html",
-                code_digits(&code).unwrap_or_default()
-            )
+            None
         } else {
-            format!(
-                "https://guba.eastmoney.com/news,{},{post_id}.html",
-                code_digits(&code).unwrap_or_default()
-            )
+            Some(format!(
+                "https://guba.eastmoney.com/news,{digits},{post_id}.html"
+            ))
         };
+        let source_url = url
+            .clone()
+            .unwrap_or_else(|| format!("https://guba.eastmoney.com/list,{digits}.html"));
         items.push(news_item(json!({
             "title": title,
             "summary": guba_list_summary(&row, &title),
@@ -2064,6 +2362,7 @@ fn parse_guba_article_list(
             "published_at": published_at,
             "published_at_epoch_ms": published_epoch,
             "url": url,
+            "source_url": source_url,
             "stock_codes": [code.clone()],
             "industries": if industry.is_empty() { Vec::<String>::new() } else { vec![industry.clone()] },
             "relation_types": relation_map.get(&code).cloned().unwrap_or_default(),
@@ -2108,14 +2407,17 @@ fn parse_guba_post_article(
             .unwrap_or(&title),
     );
     let time_fallback = first_class_text(html, "time");
-    let published_at = parse_news_time(
-        data.get("post_publish_time")
-            .or_else(|| data.get("post_display_time"))
-            .and_then(Value::as_str)
-            .filter(|value| !value.trim().is_empty())
-            .unwrap_or(&time_fallback),
-    );
-    let published_epoch = parse_time_epoch_millis(&published_at).unwrap_or_else(epoch_millis);
+    let raw_time = data
+        .get("post_publish_time")
+        .or_else(|| data.get("post_display_time"))
+        .and_then(Value::as_str)
+        .filter(|value| !value.trim().is_empty())
+        .unwrap_or(&time_fallback);
+    if raw_time.trim().is_empty() {
+        return None;
+    }
+    let published_at = parse_news_time(raw_time);
+    let published_epoch = parse_time_epoch_millis(&published_at)?;
     if published_epoch < cutoff {
         return None;
     }
@@ -2249,57 +2551,67 @@ fn news_items_to_external_records_for_market(
     market: crate::external_data::Market,
 ) -> Vec<crate::external_data::StoredRecord> {
     use crate::external_data::{DataDomain, StoredRecord};
-    items
-        .into_iter()
-        .map(news_item)
-        .map(|item| {
-            let id = item
-                .get("id")
-                .and_then(Value::as_str)
-                .map(str::to_string)
-                .unwrap_or_else(|| news_key(&item));
-            let canonical_url_hash = canonical_news_url_hash(&item);
-            let source = item
-                .get("source")
-                .and_then(Value::as_str)
-                .filter(|source| !source.trim().is_empty())
-                .unwrap_or("unknown_source")
-                .to_string();
-            let source_tier = item
-                .get("source_tier")
-                .and_then(Value::as_str)
-                .unwrap_or(SOURCE_TIER_NEWS)
-                .to_string();
-            let fetched_at = item
-                .get("fetched_at_epoch_ms")
-                .and_then(Value::as_u64)
-                .map(|time| time.to_string())
-                .unwrap_or_else(|| epoch_millis().to_string());
-            let published_at = item
-                .get("published_at")
-                .and_then(Value::as_str)
-                .map(str::to_string);
-            StoredRecord::new(
-                DataDomain::News,
-                market,
-                canonical_url_hash
-                    .as_ref()
-                    .map(|hash| format!("url:{hash}"))
-                    .unwrap_or_else(|| format!("item:{id}")),
-                "item",
-                source,
-                source_tier,
-                fetched_at,
-                published_at.as_deref(),
-                None,
-                "unverified",
-                canonical_url_hash
-                    .map(|hash| vec![format!("canonical_url_sha256:{hash}")])
-                    .unwrap_or_default(),
-                item,
-            )
-        })
-        .collect()
+    let mut seen = HashMap::<(String, String), usize>::new();
+    let mut records = Vec::<StoredRecord>::new();
+    for item in items.into_iter().map(news_item) {
+        let id = item
+            .get("id")
+            .and_then(Value::as_str)
+            .map(str::to_string)
+            .unwrap_or_else(|| news_key(&item));
+        let canonical_url_hash = canonical_news_url_hash(&item);
+        let source = item
+            .get("source")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|source| !source.is_empty())
+            .unwrap_or("unknown_source")
+            .to_string();
+        let source_tier = item
+            .get("source_tier")
+            .and_then(Value::as_str)
+            .unwrap_or(SOURCE_TIER_NEWS)
+            .to_string();
+        let fetched_at = item
+            .get("fetched_at_epoch_ms")
+            .and_then(Value::as_u64)
+            .map(|time| time.to_string())
+            .unwrap_or_else(|| epoch_millis().to_string());
+        let published_at = item
+            .get("published_at")
+            .and_then(Value::as_str)
+            .map(str::to_string);
+        let entity_key = canonical_url_hash
+            .as_ref()
+            .map(|hash| format!("url:{hash}"))
+            .unwrap_or_else(|| format!("item:{id}"));
+        let dedupe_key = (entity_key.clone(), source.clone());
+        let record = StoredRecord::new(
+            DataDomain::News,
+            market,
+            entity_key,
+            "item",
+            source,
+            source_tier,
+            fetched_at,
+            published_at.as_deref(),
+            None,
+            "unverified",
+            canonical_url_hash
+                .map(|hash| vec![format!("canonical_url_sha256:{hash}")])
+                .unwrap_or_default(),
+            item,
+        );
+        if let Some(existing_index) = seen.get(&dedupe_key).copied() {
+            let mut merged_payload = records[existing_index].payload.clone();
+            merge_duplicate_news_item(&mut merged_payload, &record.payload);
+            records[existing_index].payload = merged_payload;
+        } else {
+            seen.insert(dedupe_key, records.len());
+            records.push(record);
+        }
+    }
+    records
 }
 
 fn canonical_news_url_hash(item: &Value) -> Option<String> {
@@ -2344,6 +2656,9 @@ fn merge_into_news_cache_for_market(
     let cached = read_news_cache_items_for_market(path, market)?;
     let merged = merge_news_items(cached, fetched);
     write_news_cache_items_for_market(path, &merged, market)?;
+    if matches!(market, crate::external_data::Market::HongKong) {
+        crate::research::invalidate_hk_research_sync_watermark();
+    }
     Ok(merged)
 }
 
@@ -2414,21 +2729,64 @@ fn news_cache_path_for_market(app: &tauri::AppHandle, is_hk: bool) -> Result<Pat
     Ok(root)
 }
 
+fn merge_string_array_field(target: &mut Value, fresh: &Value, field: &str) {
+    let incoming = string_array(fresh.get(field));
+    if incoming.is_empty() {
+        return;
+    }
+    let mut merged = string_array(target.get(field));
+    let mut seen = merged.iter().cloned().collect::<HashSet<_>>();
+    for value in incoming {
+        if seen.insert(value.clone()) {
+            merged.push(value);
+        }
+    }
+    if let Some(object) = target.as_object_mut() {
+        object.insert(field.to_string(), json!(merged));
+    }
+}
+
+fn merge_duplicate_news_item(target: &mut Value, fresh: &Value) {
+    article_summary::merge_fields(target, fresh);
+    for field in [
+        "stock_codes",
+        "mapped_stock_codes",
+        "relation_types",
+        "industries",
+        "scope_tags",
+    ] {
+        merge_string_array_field(target, fresh, field);
+    }
+}
+
+fn news_merge_identity(item: &Value) -> String {
+    if let Some(url_hash) = canonical_news_url_hash(item) {
+        let source = item
+            .get("source")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|source| !source.is_empty())
+            .unwrap_or("unknown_source");
+        return format!("url:{url_hash}|{source}");
+    }
+    item.get("id")
+        .and_then(Value::as_str)
+        .map(str::to_string)
+        .unwrap_or_else(|| news_key(item))
+}
+
 fn merge_news_items(mut cached: Vec<Value>, fetched: Vec<Value>) -> Vec<Value> {
     cached.extend(fetched);
     let mut seen = HashMap::<String, usize>::new();
     let mut unique = Vec::<Value>::new();
     for item in cached {
-        let key = item
-            .get("id")
-            .and_then(Value::as_str)
-            .map(str::to_string)
-            .unwrap_or_else(|| news_key(&item));
+        let normalized = news_item(item);
+        let key = news_merge_identity(&normalized);
         if let Some(index) = seen.get(&key) {
-            article_summary::merge_fields(&mut unique[*index], &item);
+            merge_duplicate_news_item(&mut unique[*index], &normalized);
         } else {
             seen.insert(key, unique.len());
-            unique.push(news_item(item));
+            unique.push(normalized);
         }
     }
     unique.sort_by(|left, right| item_epoch(right).cmp(&item_epoch(left)));
@@ -2473,6 +2831,8 @@ fn news_evidence(item: &Value) -> Value {
     json!({
         "title": item.get("title").and_then(Value::as_str).unwrap_or(""),
         "summary": item.get("summary").and_then(Value::as_str),
+        "article_summary": item.get("article_summary").and_then(Value::as_str),
+        "article_summary_status": item.get("article_summary_status").and_then(Value::as_str),
         "source": item.get("source").and_then(Value::as_str).unwrap_or("未知来源"),
         "source_id": item.get("source_id").and_then(Value::as_str),
         "source_url": item.get("source_url").and_then(Value::as_str),
@@ -2600,564 +2960,6 @@ fn build_stock_news_findings(
         }));
     }
     findings
-}
-
-async fn apply_llm_analysis(
-    llm_value: Option<&Value>,
-    scope_codes: &[String],
-    relations: &[Value],
-    evidence: &[Value],
-    stock_by_code: &HashMap<String, Value>,
-    base_findings: &[Value],
-    market: &str,
-) -> (Vec<Value>, Vec<String>, String) {
-    if base_findings.is_empty() {
-        return (
-            base_findings.to_vec(),
-            vec!["没有可分析目标，未调用模型。".to_string()],
-            "plain_news".to_string(),
-        );
-    }
-    if !base_findings
-        .iter()
-        .any(|finding| finding_evidence(finding).iter().any(is_impact_evidence))
-    {
-        return (
-            base_findings.to_vec(),
-            vec!["当前证据不足，消息影响待核查。".to_string()],
-            "plain_news".to_string(),
-        );
-    }
-    let Some(config) = resolve_llm_config(llm_value) else {
-        return (
-            base_findings.to_vec(),
-            vec!["未接入模型，已按本地规则展示个股及上下游利好/利空消息。".to_string()],
-            "plain_news".to_string(),
-        );
-    };
-    match call_news_llm(
-        &config,
-        scope_codes,
-        relations,
-        evidence,
-        stock_by_code,
-        base_findings,
-        market,
-    )
-    .await
-    {
-        Ok(llm_result) => {
-            let notes = vec![format!(
-                "已用模型 {} 根据事件证据提出待核查问题。",
-                config.model
-            )];
-            (
-                merge_llm_findings(base_findings, &llm_result),
-                notes,
-                "llm_analysis".to_string(),
-            )
-        }
-        Err(error) => (
-            base_findings.to_vec(),
-            vec![format!(
-                "模型分析失败，已回退为个股及上下游利好/利空消息：{}",
-                redact_secret(&error)
-            )],
-            "plain_news".to_string(),
-        ),
-    }
-}
-
-struct LlmConfig {
-    api_key: String,
-    base_url: String,
-    model: String,
-    api_format: String,
-    endpoint_mode: String,
-    custom_user_agent: Option<String>,
-    temperature: f64,
-    timeout_seconds: u64,
-    json_mode: bool,
-    organization: Option<String>,
-    project: Option<String>,
-}
-
-pub(crate) async fn synthesize_research_answer(
-    llm_value: Option<&Value>,
-    question: &str,
-    citations: &[Value],
-) -> Result<Option<String>, String> {
-    let Some(config) = resolve_llm_config(llm_value) else {
-        return Ok(None);
-    };
-    if citations.is_empty() {
-        return Ok(None);
-    }
-    let client = build_http_client_with_proxy(
-        config
-            .custom_user_agent
-            .as_deref()
-            .unwrap_or("Mozilla/5.0 GuXuanYou/0.4 research-answer"),
-        Duration::from_secs(config.timeout_seconds),
-        None,
-    )
-    .map_err(|error| format!("create research LLM client failed: {error}"))?;
-    let system_prompt = "你是证据约束的股票研究助手。只能依据给定证据回答；每个事实结论必须紧邻引用 [C1] 这类已提供编号。社区证据不能单独支撑事实。证据不足时明确说待核查。不得创造引用编号。返回 JSON：{\"answer\":\"...\"}。";
-    let evidence_payload = json!({
-        "question": question,
-        "citations": citations,
-        "rules": {
-            "allowed_citation_ids": citations.iter().filter_map(|item| item.get("citation_id")).collect::<Vec<_>>(),
-            "community_cannot_stand_alone": true
-        }
-    });
-    let mut request = json!({
-        "model": config.model,
-        "messages": [
-            {"role": "system", "content": system_prompt},
-            {"role": "user", "content": serde_json::to_string(&evidence_payload).unwrap_or_default()}
-        ],
-        "temperature": config.temperature,
-        "response_format": {"type": "json_object"}
-    });
-    let response = match post_llm_request(&client, &config, &request).await {
-        Ok(value) => value,
-        Err(first_error) => {
-            if let Some(object) = request.as_object_mut() {
-                object.remove("response_format");
-            }
-            post_llm_request(&client, &config, &request)
-                .await
-                .map_err(|second_error| {
-                    format!(
-                        "{first_error}; research answer retry without JSON mode failed: {second_error}"
-                    )
-                })?
-        }
-    };
-    let answer = response
-        .get("answer")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .ok_or_else(|| "research model response is missing answer".to_string())?;
-    Ok(Some(answer.to_string()))
-}
-
-fn resolve_llm_config(value: Option<&Value>) -> Option<LlmConfig> {
-    let configured_base_url = value
-        .and_then(|item| item.get("base_url"))
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|item| !item.is_empty())
-        .map(|item| item.trim_end_matches('/').to_string());
-    let api_key = value
-        .and_then(|item| item.get("api_key"))
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|item| !item.is_empty())
-        .map(str::to_string)
-        .or_else(|| {
-            env::var("OPENAI_API_KEY")
-                .ok()
-                .filter(|item| !item.trim().is_empty())
-        })
-        .unwrap_or_default();
-    if api_key.is_empty() && configured_base_url.is_none() {
-        return None;
-    }
-    let base_url = configured_base_url
-        .or_else(|| {
-            env::var("OPENAI_BASE_URL")
-                .ok()
-                .map(|item| item.trim_end_matches('/').to_string())
-                .filter(|item| !item.is_empty())
-        })
-        .unwrap_or_else(|| "https://api.openai.com/v1".to_string());
-    let model = value
-        .and_then(|item| item.get("model"))
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|item| !item.is_empty())
-        .map(str::to_string)
-        .or_else(|| {
-            env::var("OPENAI_MODEL")
-                .ok()
-                .filter(|item| !item.trim().is_empty())
-        })
-        .unwrap_or_else(|| "gpt-4o-mini".to_string());
-    let api_format = match value
-        .and_then(|item| item.get("api_format"))
-        .and_then(Value::as_str)
-    {
-        Some("openai_responses") => "openai_responses",
-        Some("anthropic_messages") => "anthropic_messages",
-        _ => "openai_chat",
-    }
-    .to_string();
-    let endpoint_mode = if value
-        .and_then(|item| item.get("endpoint_mode"))
-        .and_then(Value::as_str)
-        == Some("full_url")
-    {
-        "full_url"
-    } else {
-        "base_url"
-    }
-    .to_string();
-    let temperature = value
-        .and_then(|item| item.get("temperature"))
-        .and_then(Value::as_f64)
-        .or_else(|| {
-            env::var("OPENAI_TEMPERATURE")
-                .ok()
-                .and_then(|item| item.parse::<f64>().ok())
-        })
-        .unwrap_or(0.2)
-        .clamp(0.0, 2.0);
-    let timeout_seconds = value
-        .and_then(|item| item.get("timeout_seconds"))
-        .and_then(Value::as_u64)
-        .or_else(|| {
-            env::var("OPENAI_TIMEOUT_SECONDS")
-                .ok()
-                .and_then(|item| item.parse::<u64>().ok())
-        })
-        .unwrap_or(30)
-        .clamp(1, 180);
-    let json_mode = value
-        .and_then(|item| item.get("json_mode"))
-        .and_then(Value::as_bool)
-        .or_else(|| {
-            env::var("OPENAI_JSON_MODE").ok().map(|item| {
-                !matches!(
-                    item.to_ascii_lowercase().as_str(),
-                    "0" | "false" | "no" | "off"
-                )
-            })
-        })
-        .unwrap_or(true);
-    Some(LlmConfig {
-        api_key,
-        base_url,
-        model,
-        api_format,
-        endpoint_mode,
-        custom_user_agent: value
-            .and_then(|item| item.get("custom_user_agent"))
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|item| !item.is_empty() && item.len() <= 256 && !item.contains(['\r', '\n']))
-            .map(str::to_string),
-        temperature,
-        timeout_seconds,
-        json_mode,
-        organization: value
-            .and_then(|item| item.get("organization"))
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|item| !item.is_empty())
-            .map(str::to_string)
-            .or_else(|| env::var("OPENAI_ORG_ID").ok()),
-        project: value
-            .and_then(|item| item.get("project"))
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|item| !item.is_empty())
-            .map(str::to_string)
-            .or_else(|| env::var("OPENAI_PROJECT_ID").ok()),
-    })
-}
-
-async fn call_news_llm(
-    config: &LlmConfig,
-    scope_codes: &[String],
-    relations: &[Value],
-    evidence: &[Value],
-    stock_by_code: &HashMap<String, Value>,
-    findings: &[Value],
-    market: &str,
-) -> Result<Value, String> {
-    let client = build_http_client_with_proxy(
-        config
-            .custom_user_agent
-            .as_deref()
-            .unwrap_or("Mozilla/5.0 GuXuanYou/0.3 news-llm"),
-        Duration::from_secs(config.timeout_seconds),
-        None,
-    )
-    .map_err(|error| format!("create LLM HTTP client failed: {error}"))?;
-    let payload = news_llm_payload(
-        scope_codes,
-        relations,
-        evidence,
-        stock_by_code,
-        findings,
-        market,
-    );
-    let mut request = json!({"model": config.model, "messages": [{"role": "system", "content": news_llm_system_prompt(market)}, {"role": "user", "content": serde_json::to_string(&payload).unwrap_or_else(|_| "{}".to_string())}], "temperature": config.temperature});
-    if config.json_mode {
-        request["response_format"] = json!({"type": "json_object"});
-    }
-    match post_llm_request(&client, config, &request).await {
-        Ok(value) => Ok(value),
-        Err(first_error) if config.json_mode => {
-            let mut fallback = request;
-            if let Some(object) = fallback.as_object_mut() {
-                object.remove("response_format");
-            }
-            post_llm_request(&client, config, &fallback)
-                .await
-                .map_err(|second_error| {
-                    format!("{first_error}; retry without JSON mode failed: {second_error}")
-                })
-        }
-        Err(error) => Err(error),
-    }
-}
-
-async fn post_llm_request(
-    client: &reqwest::Client,
-    config: &LlmConfig,
-    request: &Value,
-) -> Result<Value, String> {
-    let url = crate::llm::llm_inference_endpoint(
-        &config.base_url,
-        &config.api_format,
-        config.endpoint_mode == "full_url",
-    )
-    .map_err(|error| format!("LLM endpoint is invalid: {error}"))?;
-    let outbound_request = adapt_news_llm_request(request, &config.api_format);
-    let body = serde_json::to_vec(&outbound_request)
-        .map_err(|error| format!("serialize LLM request failed: {error}"))?;
-    let mut builder = client
-        .post(url)
-        .header("Content-Type", "application/json")
-        .body(body);
-    if config.api_format == "anthropic_messages" {
-        builder = builder.header("anthropic-version", "2023-06-01");
-        if !config.api_key.is_empty() {
-            builder = builder.header("x-api-key", &config.api_key);
-        }
-    } else if !config.api_key.is_empty() {
-        builder = builder.header("Authorization", format!("Bearer {}", config.api_key));
-    }
-    if let Some(org) = &config.organization {
-        builder = builder.header("OpenAI-Organization", org);
-    }
-    if let Some(project) = &config.project {
-        builder = builder.header("OpenAI-Project", project);
-    }
-    let response = builder
-        .send()
-        .await
-        .map_err(|error| format!("LLM request failed: {error}"))?;
-    let status = response.status();
-    let bytes = response
-        .bytes()
-        .await
-        .map_err(|error| format!("read LLM response failed: {error}"))?;
-    let text = String::from_utf8_lossy(&bytes).into_owned();
-    if !status.is_success() {
-        return Err(format!("LLM HTTP {status}: {}", limit_chars(&text, 300)));
-    }
-    let response_json: Value = serde_json::from_str(&text).map_err(|error| {
-        format!(
-            "parse LLM response failed: {error}: {}",
-            limit_chars(&text, 160)
-        )
-    })?;
-    let content = news_llm_response_content(&response_json, &config.api_format).unwrap_or("{}");
-    parse_json_response(content)
-}
-
-fn adapt_news_llm_request(request: &Value, api_format: &str) -> Value {
-    if api_format == "openai_chat" {
-        return request.clone();
-    }
-    if api_format == "openai_responses" {
-        let mut adapted = json!({
-            "model": request.get("model"),
-            "input": request.get("messages").cloned().unwrap_or_else(|| json!([])),
-            "temperature": request.get("temperature"),
-        });
-        if let Some(response_format) = request.get("response_format") {
-            adapted["text"] = json!({"format": response_format});
-        }
-        return adapted;
-    }
-    let messages = request
-        .get("messages")
-        .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default();
-    let system = messages
-        .iter()
-        .filter(|message| message.get("role").and_then(Value::as_str) == Some("system"))
-        .filter_map(|message| message.get("content").and_then(Value::as_str))
-        .collect::<Vec<_>>()
-        .join("\n\n");
-    let messages = messages
-        .into_iter()
-        .filter(|message| message.get("role").and_then(Value::as_str) != Some("system"))
-        .collect::<Vec<_>>();
-    json!({
-        "model": request.get("model"),
-        "system": system,
-        "messages": messages,
-        "temperature": request.get("temperature"),
-        "max_tokens": 4096,
-    })
-}
-
-fn news_llm_response_content<'a>(response: &'a Value, api_format: &str) -> Option<&'a str> {
-    match api_format {
-        "openai_responses" => response
-            .get("output_text")
-            .and_then(Value::as_str)
-            .or_else(|| {
-                response
-                    .get("output")
-                    .and_then(Value::as_array)
-                    .into_iter()
-                    .flatten()
-                    .filter_map(|item| item.get("content").and_then(Value::as_array))
-                    .flatten()
-                    .find_map(|content| content.get("text").and_then(Value::as_str))
-            }),
-        "anthropic_messages" => {
-            response
-                .get("content")
-                .and_then(Value::as_array)
-                .and_then(|items| {
-                    items
-                        .iter()
-                        .find_map(|item| item.get("text").and_then(Value::as_str))
-                })
-        }
-        _ => response
-            .get("choices")
-            .and_then(Value::as_array)
-            .and_then(|choices| choices.first())
-            .and_then(|choice| choice.get("message"))
-            .and_then(|message| message.get("content"))
-            .and_then(Value::as_str),
-    }
-}
-
-fn news_llm_payload(
-    scope_codes: &[String],
-    relations: &[Value],
-    evidence: &[Value],
-    stock_by_code: &HashMap<String, Value>,
-    findings: &[Value],
-    market: &str,
-) -> Value {
-    let stocks = scope_codes.iter().filter_map(|code| {
-        let stock = stock_by_code.get(code)?;
-        Some(json!({"code": code, "name": stock.get("name").and_then(Value::as_str).unwrap_or(code),
-            "industry": stock.get("industry").and_then(Value::as_str).unwrap_or("")}))
-    }).collect::<Vec<_>>();
-    let relations = relations.iter().take(30).map(|relation| json!({
-        "source_code": relation_code(relation, "source_code").unwrap_or(""),
-        "target_code": relation_code(relation, "target_code").unwrap_or(""),
-        "relation_type": relation.get("relation_type").and_then(Value::as_str).unwrap_or(""),
-        "weight": relation_weight(relation),
-        "description": relation.get("description").and_then(Value::as_str),
-    })).collect::<Vec<_>>();
-    let evidence = evidence.iter().filter(|item| is_impact_evidence(item)).take(30).enumerate()
-        .map(|(index, item)| json!({
-            "id": format!("E{}", index + 1),
-            "title": item.get("title").and_then(Value::as_str).unwrap_or(""),
-            "summary": item.get("summary").and_then(Value::as_str).unwrap_or(""),
-            "source": item.get("source").and_then(Value::as_str).unwrap_or(""),
-            "source_id": item.get("source_id").and_then(Value::as_str),
-            "source_url": item.get("source_url").and_then(Value::as_str),
-            "fetched_at_epoch_ms": item.get("fetched_at_epoch_ms").and_then(Value::as_u64),
-            "source_tier": item.get("source_tier").and_then(Value::as_str).unwrap_or(SOURCE_TIER_NEWS),
-            "published_at": item.get("published_at").and_then(Value::as_str),
-            "stock_codes": string_array(item.get("stock_codes")),
-            "relation_types": string_array(item.get("relation_types")),
-            "sentiment": item.get("sentiment").and_then(Value::as_str).unwrap_or("uncertain"),
-        })).collect::<Vec<_>>();
-    let rule_findings = findings
-        .iter()
-        .map(|finding| {
-            let evidence_titles = finding_evidence(finding)
-                .iter()
-                .filter(|item| is_impact_evidence(item))
-                .filter_map(|item| item["title"].as_str())
-                .collect::<Vec<_>>();
-            json!({
-                "target": finding["target"].as_str().unwrap_or(""),
-                "direction": finding["direction"].as_str().unwrap_or(""),
-                "confidence": finding["confidence"].as_str().unwrap_or(""),
-                "impact_chain": finding["impact_chain"].as_str().unwrap_or(""),
-                "evidence_titles": evidence_titles,
-                "pending_checks": string_array(finding.get("pending_checks")),
-            })
-        })
-        .collect::<Vec<_>>();
-    json!({"market": market, "scope_codes": scope_codes, "stocks": stocks,
-        "relations": relations, "evidence": evidence, "rule_findings": rule_findings})
-}
-
-fn news_llm_system_prompt(market: &str) -> &'static str {
-    if market == "hk" {
-        "根据提供的港股事件证据提出待核查问题。仅输出待核查问题，不判断方向、置信度、影响链或事实结论。保持 .HK 代码，返回 JSON：{\"findings\":[{\"target\":\"与 rule_findings 中的 target 一致\",\"pending_checks\":[\"待核查问题\"]}]}。"
-    } else {
-        "根据提供的 A 股事件证据和关系边提出待核查问题。仅输出待核查问题，不判断方向、置信度、影响链或事实结论。保持证券代码，返回 JSON：{\"findings\":[{\"target\":\"与 rule_findings 中的 target 一致\",\"pending_checks\":[\"待核查问题\"]}]}。"
-    }
-}
-
-fn merge_llm_findings(base_findings: &[Value], llm_result: &Value) -> Vec<Value> {
-    let rows = llm_result["findings"]
-        .as_array()
-        .map(Vec::as_slice)
-        .unwrap_or(&[]);
-    base_findings
-        .iter()
-        .map(|finding| {
-            if !finding_evidence(finding).iter().any(is_impact_evidence) {
-                return finding.clone();
-            }
-            let Some(row) = matching_llm_finding(finding, rows) else {
-                return finding.clone();
-            };
-            let mut merged = finding.clone();
-            let mut pending = string_array(finding.get("pending_checks"));
-            for check in string_array(row.get("pending_checks")) {
-                if pending.len() >= 5 {
-                    break;
-                }
-                let check = limit_chars(check.trim(), 160);
-                if !check.is_empty() && !pending.contains(&check) {
-                    pending.push(check);
-                }
-            }
-            if !pending.is_empty() {
-                merged["pending_checks"] = json!(pending);
-            }
-            merged
-        })
-        .collect()
-}
-
-fn matching_llm_finding<'a>(finding: &Value, rows: &'a [Value]) -> Option<&'a Value> {
-    let target = finding.get("target").and_then(Value::as_str).unwrap_or("");
-    let code = finding_target_code(target);
-    rows.iter().find(|row| {
-        let row_target = row
-            .get("target")
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .trim();
-        !row_target.is_empty()
-            && (row_target == target
-                || code
-                    .as_deref()
-                    .is_some_and(|code| row_target.eq_ignore_ascii_case(code)))
-    })
 }
 
 fn sentiment_groups(evidence: &[Value], mode: &str) -> Value {
@@ -3777,6 +3579,26 @@ fn parse_time_epoch_millis(value: &str) -> Option<u128> {
     if trimmed.is_empty() {
         return None;
     }
+    if let Ok(parsed) = chrono::DateTime::parse_from_rfc2822(trimmed) {
+        let timestamp_millis = parsed.timestamp_millis();
+        if timestamp_millis >= 0 {
+            return Some(timestamp_millis as u128);
+        }
+    }
+    if let Ok(parsed) = chrono::DateTime::parse_from_rfc3339(trimmed) {
+        let timestamp_millis = parsed.timestamp_millis();
+        if timestamp_millis >= 0 {
+            return Some(timestamp_millis as u128);
+        }
+    }
+    for format in ["%Y-%m-%d %H:%M:%S%:z", "%Y-%m-%d %H:%M:%S%.f%:z"] {
+        if let Ok(parsed) = chrono::DateTime::parse_from_str(trimmed, format) {
+            let timestamp_millis = parsed.timestamp_millis();
+            if timestamp_millis >= 0 {
+                return Some(timestamp_millis as u128);
+            }
+        }
+    }
     let date_part = trimmed.get(0..10)?;
     let year = date_part.get(0..4)?.parse::<i32>().ok()?;
     let month = date_part.get(5..7)?.parse::<u32>().ok()?;
@@ -3908,13 +3730,21 @@ fn parse_news_time(value: &str) -> String {
     if raw.contains('T') {
         return raw.to_string();
     }
-    if raw.len() >= 19 && raw.as_bytes().get(4) == Some(&b'-') {
+    if raw.len() >= 19 && raw.is_char_boundary(19) && raw.as_bytes().get(4) == Some(&b'-') {
+        let tail = &raw[19..];
+        if tail.starts_with('+')
+            || tail.starts_with('-')
+            || tail.eq_ignore_ascii_case("Z")
+            || tail.starts_with('.')
+        {
+            return raw.to_string();
+        }
         return raw[..19].to_string();
     }
-    if raw.len() >= 10 && raw.as_bytes().get(4) == Some(&b'-') {
+    if raw.len() >= 10 && raw.is_char_boundary(10) && raw.as_bytes().get(4) == Some(&b'-') {
         return format!("{} 00:00:00", &raw[..10]);
     }
-    if raw.len() >= 10 && raw.as_bytes().get(4) == Some(&b'/') {
+    if raw.len() >= 10 && raw.is_char_boundary(10) && raw.as_bytes().get(4) == Some(&b'/') {
         return raw.replace('/', "-");
     }
     raw.to_string()
@@ -3924,143 +3754,7 @@ fn current_iso_like() -> String {
         .duration_since(UNIX_EPOCH)
         .map(|duration| duration.as_secs())
         .unwrap_or_default();
-    format!("{seconds}")
-}
-async fn http_get_text(client: &reqwest::Client, url: &str) -> Result<String, String> {
-    http_get_text_with_headers_timeout(client, url, "", NEWS_TIMEOUT_SECS).await
-}
-async fn http_get_stock_news_text(
-    client: &reqwest::Client,
-    code: &str,
-    url: &str,
-    referer: &str,
-    timeout_secs: u64,
-) -> Result<String, String> {
-    stock_news_text_with_legacy(
-        client,
-        code,
-        url,
-        referer,
-        timeout_secs,
-        http_get_text_with_headers_timeout(client, url, referer, timeout_secs),
-    )
-    .await
-}
-
-async fn stock_news_text_with_legacy<L>(
-    client: &reqwest::Client,
-    code: &str,
-    url: &str,
-    referer: &str,
-    timeout_secs: u64,
-    legacy: L,
-) -> Result<String, String>
-where
-    L: std::future::Future<Output = Result<String, String>>,
-{
-    // The legacy Windows transport has its own proxy policy. Only poll it for
-    // mainland stocks; HK indexes must use the same selected client as articles.
-    if !code.ends_with(".HK") {
-        return legacy.await;
-    }
-    let mut request = client
-        .get(url)
-        .header("User-Agent", "Mozilla/5.0 GuXuanYou/0.3 news-rag")
-        .timeout(Duration::from_secs(timeout_secs));
-    if !referer.trim().is_empty() {
-        request = request.header("Referer", referer);
-    }
-    let response = request
-        .send()
-        .await
-        .map_err(|error| format!("GET {url} failed: {error}"))?;
-    if !response.status().is_success() {
-        return Err(format!("GET {url} HTTP {}", response.status()));
-    }
-    let content_type = response
-        .headers()
-        .get(reqwest::header::CONTENT_TYPE)
-        .and_then(|value| value.to_str().ok())
-        .map(str::to_owned);
-    let mut bytes = Vec::new();
-    let mut body = response.bytes_stream();
-    while let Some(chunk) = body.next().await {
-        let chunk = chunk.map_err(|error| format!("GET {url} body read failed: {error}"))?;
-        if chunk.len() > NEWS_MAX_STOCK_BODY_BYTES.saturating_sub(bytes.len()) {
-            return Err(format!("GET {url} body exceeds size limit"));
-        }
-        bytes.extend_from_slice(&chunk);
-    }
-    Ok(decode_news_http_text(&bytes, content_type.as_deref()))
-}
-
-async fn http_get_text_with_headers_timeout(
-    client: &reqwest::Client,
-    url: &str,
-    referer: &str,
-    timeout_secs: u64,
-) -> Result<String, String> {
-    let user_agent = "Mozilla/5.0 GuXuanYou/0.3 news-rag";
-    match powershell_http_get_response_with_headers(url, timeout_secs, user_agent, referer) {
-        Ok(response) => {
-            return Ok(decode_news_http_text(
-                &response.body,
-                response.content_type.as_deref(),
-            ));
-        }
-        Err(powershell_error) => {
-            let mut request = client.get(url).header("User-Agent", user_agent);
-            if !referer.trim().is_empty() {
-                request = request.header("Referer", referer);
-            }
-            let response = request.send().await.map_err(|error| {
-                format!(
-                    "PowerShell HTTP fallback failed: {}; reqwest GET {url} failed: {error}",
-                    limit_chars(&powershell_error, 180)
-                )
-            })?;
-            if !response.status().is_success() {
-                return Err(format!(
-                    "PowerShell HTTP fallback failed: {}; reqwest GET {url} HTTP {}",
-                    limit_chars(&powershell_error, 180),
-                    response.status()
-                ));
-            }
-            let content_type = response
-                .headers()
-                .get(reqwest::header::CONTENT_TYPE)
-                .and_then(|value| value.to_str().ok())
-                .map(str::to_owned);
-            let bytes = crate::network::http::read_public_response_bytes(response)
-                .await
-                .map_err(|error| format!("GET {url} body read failed: {error}"))?;
-            Ok(decode_news_http_text(&bytes, content_type.as_deref()))
-        }
-    }
-}
-fn decode_http_text(bytes: &[u8]) -> String {
-    decode_news_http_text(bytes, None)
-}
-
-fn decode_news_http_text(bytes: &[u8], content_type: Option<&str>) -> String {
-    let has_declared_charset = content_type.is_some_and(|content_type| {
-        content_type.split(';').any(|parameter| {
-            parameter.split_once('=').is_some_and(|(name, value)| {
-                name.trim().eq_ignore_ascii_case("charset") && !value.trim().is_empty()
-            })
-        })
-    });
-    if has_declared_charset {
-        return crate::network::http::decode_http_text(bytes, content_type);
-    }
-
-    let (utf8, _, had_errors) = encoding_rs::UTF_8.decode(bytes);
-    if had_errors {
-        let (gbk, _, _) = encoding_rs::GBK.decode(bytes);
-        gbk.into_owned()
-    } else {
-        utf8.into_owned()
-    }
+    epoch_seconds_to_news_time(seconds)
 }
 fn parse_jsonp(text: &str) -> Option<Value> {
     let start = text.find('(')? + 1;
@@ -4125,19 +3819,54 @@ fn first_class_text(html: &str, class_name: &str) -> String {
         .unwrap_or(html.len());
     clean_html(&html[start..end])
 }
-fn clean_html(value: &str) -> String {
-    let mut output = String::new();
-    let mut in_tag = false;
-    for ch in value.chars() {
-        match ch {
-            '<' => in_tag = true,
-            '>' => in_tag = false,
-            _ if !in_tag => output.push(ch),
-            _ => {}
+fn unwrap_cdata(value: &str) -> String {
+    let mut result = String::with_capacity(value.len());
+    let mut rest = value;
+    while let Some(start) = rest.find("<![CDATA[") {
+        result.push_str(&rest[..start]);
+        let after_open = &rest[start + 9..];
+        if let Some(end) = after_open.find("]]>") {
+            result.push_str(&after_open[..end]);
+            rest = &after_open[end + 3..];
+        } else {
+            result.push_str(after_open);
+            rest = "";
+            break;
         }
+    }
+    result.push_str(rest);
+    result
+}
+
+fn clean_html(value: &str) -> String {
+    let unwrapped = unwrap_cdata(value);
+    let mut output = String::with_capacity(unwrapped.len());
+    let mut in_tag = false;
+    let mut chars = unwrapped.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if in_tag {
+            if ch == '>' {
+                in_tag = false;
+            }
+            continue;
+        }
+        if ch == '<'
+            && chars
+                .peek()
+                .is_some_and(|next| next.is_ascii_alphabetic() || matches!(next, '/' | '!' | '?'))
+        {
+            in_tag = true;
+            continue;
+        }
+        output.push(ch);
     }
     output
         .replace("&nbsp;", " ")
+        .replace("&quot;", "\"")
+        .replace("&apos;", "'")
+        .replace("&#39;", "'")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
         .replace("&amp;", "&")
         .replace('\u{3000}', "")
         .replace("\r\n", " ")
@@ -4406,8 +4135,11 @@ fn finding_target_code(target: &str) -> Option<String> {
 fn limit_chars(value: &str, limit: usize) -> String {
     value.chars().take(limit).collect()
 }
-fn redact_secret(value: &str) -> String {
+fn redact_secret_with_key(value: &str, api_key: Option<&str>) -> String {
     let mut output = value.to_string();
+    if let Some(key) = api_key.map(str::trim).filter(|key| key.len() > 8) {
+        output = output.replace(key, "***");
+    }
     if let Ok(key) = env::var("OPENAI_API_KEY") {
         if key.len() > 8 {
             output = output.replace(&key, "***");
@@ -4422,15 +4154,38 @@ mod tests;
 
 #[tauri::command]
 pub(crate) async fn api_news_rag(app: tauri::AppHandle, payload: Value) -> Result<Value, String> {
+    let market = if payload
+        .get("market")
+        .and_then(Value::as_str)
+        .is_some_and(|value| value.trim().eq_ignore_ascii_case("hk"))
+    {
+        "hk".to_string()
+    } else {
+        "cn".to_string()
+    };
     let mut result = crate::runtime::with_heavy_network_permit(
         "api_news_rag",
         crate::news_rag::api_news_rag_impl(app.clone(), payload),
     )
     .await?;
-    match crate::research::ingest_news_cache(&app) {
-        Ok(_) => crate::research::schedule_research_embeddings(app.clone()),
-        Err(error) => {
+    let ingest_app = app.clone();
+    let ingest_market = market.clone();
+    let ingest_outcome = crate::runtime::run_io_bound("news rag research ingest", move || {
+        crate::research::ingest_news_cache_for_market(&ingest_app, &ingest_market)
+    })
+    .await;
+    match ingest_outcome {
+        Ok(Ok(_)) => crate::research::schedule_research_embeddings_for_market(app.clone(), market),
+        Ok(Err(error)) => {
             let warning = Value::String(format!("research message ingest failed: {error}"));
+            if let Some(notes) = result.get_mut("notes").and_then(Value::as_array_mut) {
+                notes.push(warning);
+            } else {
+                result["notes"] = Value::Array(vec![warning]);
+            }
+        }
+        Err(error) => {
+            let warning = Value::String(format!("research message ingest task failed: {error}"));
             if let Some(notes) = result.get_mut("notes").and_then(Value::as_array_mut) {
                 notes.push(warning);
             } else {

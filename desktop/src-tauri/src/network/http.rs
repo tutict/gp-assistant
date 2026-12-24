@@ -279,8 +279,10 @@ pub(crate) fn build_http_client_with_proxy(
     let mut cache = http_client_cache()
         .lock()
         .map_err(|_| "HTTP client cache lock poisoned".to_string())?;
-    if cache.len() >= MAX_CACHED_HTTP_CLIENTS {
-        cache.clear();
+    if !cache.contains_key(&key) && cache.len() >= MAX_CACHED_HTTP_CLIENTS {
+        if let Some(evict_key) = cache.keys().next().cloned() {
+            cache.remove(&evict_key);
+        }
     }
     Ok(cache.entry(key).or_insert_with(|| client.clone()).clone())
 }
@@ -333,24 +335,31 @@ pub(crate) fn http_client_cache() -> &'static Mutex<HashMap<HttpClientCacheKey, 
     HTTP_CLIENT_CACHE.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-pub(crate) async fn read_public_response_bytes(
+pub(crate) async fn read_bounded_response_bytes(
     mut response: reqwest::Response,
+    limit: usize,
+    label: &str,
 ) -> Result<Vec<u8>, String> {
-    let limit = super::PUBLIC_HTTP_MAX_RESPONSE_BYTES;
     if response
         .content_length()
         .is_some_and(|length| length > limit as u64)
     {
-        return Err("公开数据响应超过读取上限（10 MiB）".to_string());
+        return Err(format!("{label}响应超过读取上限（{} MiB）", limit / (1024 * 1024)));
     }
     let mut bytes = Vec::new();
     while let Some(chunk) = response.chunk().await.map_err(|error| error.to_string())? {
         if chunk.len() > limit - bytes.len() {
-            return Err("公开数据响应超过读取上限（10 MiB）".to_string());
+            return Err(format!("{label}响应超过读取上限（{} MiB）", limit / (1024 * 1024)));
         }
         bytes.extend_from_slice(&chunk);
     }
     Ok(bytes)
+}
+
+pub(crate) async fn read_public_response_bytes(
+    response: reqwest::Response,
+) -> Result<Vec<u8>, String> {
+    read_bounded_response_bytes(response, super::PUBLIC_HTTP_MAX_RESPONSE_BYTES, "公开数据").await
 }
 
 pub(crate) async fn read_public_response_text(

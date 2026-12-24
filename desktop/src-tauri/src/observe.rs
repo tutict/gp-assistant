@@ -619,11 +619,7 @@ pub(crate) fn financial_report_period_is_stale(period: &str, as_of_date: &str) -
     actual < expected_year * 4 + expected_quarter
 }
 
-pub(crate) fn financial_period_rank(period: &str) -> Option<i32> {
-    let normalized = crate::market_domain::financial::financial_period_from_text(period)?;
-    let (year, quarter) = normalized.split_once('Q')?;
-    Some(year.parse::<i32>().ok()? * 4 + quarter.parse::<i32>().ok()?)
-}
+pub(crate) use crate::market_domain::financial::financial_period_rank;
 
 pub(crate) fn parse_latest_observe_financial_snapshot(
     value: &Value,

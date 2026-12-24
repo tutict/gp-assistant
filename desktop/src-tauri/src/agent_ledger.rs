@@ -653,6 +653,7 @@ fn profile_id_for_mode(mode: &str) -> &'static str {
     match mode.trim() {
         "expert" => "hot_money_early_v1",
         "research" => "value_compounder_v1",
+        "quick" => "quick_agent_v1",
         _ => "deterministic_v1",
     }
 }

@@ -134,9 +134,15 @@ pub fn dependency_forbidden(area: &str, origin: &str, target: &str) -> bool {
             "crate::market_events",
         ];
         if leaf.iter().any(|o| under(origin, o)) {
-            return ["crate::market", "crate::cn_market", "crate::hk_market"]
-                .iter()
-                .any(|o| under(target, o));
+            return [
+                "crate::market",
+                "crate::cn_market",
+                "crate::hk_market",
+                "crate::observe",
+                "crate::screening",
+            ]
+            .iter()
+            .any(|o| under(target, o));
         }
         if under(origin, "crate::market::providers") {
             return [
