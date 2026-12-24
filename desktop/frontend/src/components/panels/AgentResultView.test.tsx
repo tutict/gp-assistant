@@ -235,6 +235,8 @@ describe("AgentResultView", () => {
       ],
     });
     expect(html).toContain("任务计划 · 研究证据检索");
+    expect(html).toContain("工具：研究证据检索");
+    expect(html).toContain("依据：共享 ResearchStore 证据");
     expect(html).toContain("600519.SH");
     expect(html).toContain("截至 2026-09-30");
     expect(html).toContain("证据状态：部分引用失效");
@@ -244,6 +246,49 @@ describe("AgentResultView", () => {
     expect(html).toContain("原证据失效");
     expect(html).toMatch(/aria-label="查看证据 C1"/);
     expect(html).toMatch(/aria-label="查看证据 E2"/);
+  });
+
+  it("explains when personal learning is enabled but not applied and renders clickable next-action chips", async () => {
+    const selected: string[] = [];
+    const opened: HTMLElement[] = [];
+    let renderer: ReactTestRenderer | undefined;
+    try {
+      await act(async () => {
+        renderer = create(
+          <AgentResultView
+            result={{
+              action: "clarify",
+              reply: "请补充股票代码。",
+              next_actions: ["分析 600519.SH 盈利质量", "筛选低估值高 ROE 股票"],
+              harness: {
+                profile_id: "value_compounder_v1",
+                personal_learning: {
+                  enabled: true,
+                  paused: false,
+                  applied: false,
+                  reason: "远程模型隐私开关未开启，个人学习方法仅留在本机未发送给远程模型。",
+                },
+              },
+            }}
+            watchlist={[]}
+            onToggleWatchlist={() => undefined}
+            onOpenPersonalLearning={(el) => opened.push(el)}
+            onSelectNextAction={(text) => selected.push(text)}
+          />,
+        );
+      });
+      const text = JSON.stringify(renderer!.toJSON());
+      expect(text).toContain("个人学习未用于本次回答");
+      expect(text).toContain("远程模型隐私开关未开启");
+      const settingsBtn = renderer!.root.findAllByType("button").find((b) => b.children.includes("查看设置"))!;
+      await act(async () => settingsBtn.props.onClick({ currentTarget: {} as HTMLElement }));
+      expect(opened).toHaveLength(1);
+      const chip = renderer!.root.findAllByType("button").find((b) => b.children.includes("分析 600519.SH 盈利质量"))!;
+      await act(async () => chip.props.onClick());
+      expect(selected).toEqual(["分析 600519.SH 盈利质量"]);
+    } finally {
+      if (renderer) await act(async () => renderer!.unmount());
+    }
   });
 
   it("opens the actual evidence source through the existing external URL action", async () => {

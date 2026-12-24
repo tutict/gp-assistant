@@ -42,10 +42,20 @@ class ResultRenderBoundary extends Component<{
   }
 }
 
-export function AgentResultView({ result, watchlist, onToggleWatchlist, reply = result.reply, replyClassName = "agent-final-reply" }: {
+export function AgentResultView({
+  result,
+  watchlist,
+  onToggleWatchlist,
+  onOpenPersonalLearning,
+  onSelectNextAction,
+  reply = result.reply,
+  replyClassName = "agent-final-reply",
+}: {
   result: AgentResult;
   watchlist: WatchlistItem[];
   onToggleWatchlist: (item: StockRowView) => void;
+  onOpenPersonalLearning?: (trigger: HTMLElement) => void;
+  onSelectNextAction?: (action: string) => void;
   reply?: string;
   replyClassName?: string;
 }) {
@@ -72,7 +82,8 @@ export function AgentResultView({ result, watchlist, onToggleWatchlist, reply = 
           <strong>任务计划 · {INTENT_LABELS[result.task_plan.task_type] || result.task_plan.task_type}</strong>
           <span>范围：{result.task_plan.securities.length ? result.task_plan.securities.join("、") : (result.task_plan.market === "hk" ? "港股" : "A 股")}</span>
           {result.task_plan.time_range?.label && <span>时间：{result.task_plan.time_range.label}</span>}
-          {result.task_plan.required_tools.length > 0 && <span>工具：{result.task_plan.required_tools.join(" → ")}</span>}
+          {result.task_plan.required_tools.length > 0 && <span>工具：{result.task_plan.required_tools.map((tool) => TOOL_LABELS[tool] || tool).join(" → ")}</span>}
+          {result.task_plan.evidence_requirements.length > 0 && <span>依据：{result.task_plan.evidence_requirements.join("；")}</span>}
           {result.task_plan.uncertainties.length > 0 && <span>待确认：{result.task_plan.uncertainties.join("；")}</span>}
         </div>
       )}
@@ -82,12 +93,19 @@ export function AgentResultView({ result, watchlist, onToggleWatchlist, reply = 
           {result.evidence_status.reason && <span>{result.evidence_status.reason}</span>}
         </div>
       )}
-      {result.harness?.personal_learning?.applied && result.harness.personal_learning.version_id && (
+      {result.harness?.personal_learning?.applied && result.harness.personal_learning.version_id ? (
         <div className="agent-evidence-status" role="status">
           <strong>个人学习版本：{result.harness.personal_learning.version_id}</strong>
           <span>{result.harness.personal_learning.remote_sent ? "已脱敏随本次模型请求应用" : "仅本地应用"}</span>
+          {onOpenPersonalLearning && <button type="button" className="agent-message-review" onClick={(event) => onOpenPersonalLearning(event.currentTarget)}>管理版本</button>}
         </div>
-      )}
+      ) : result.harness?.personal_learning?.enabled ? (
+        <div className="agent-evidence-status" role="status">
+          <strong>个人学习未用于本次回答</strong>
+          <span>{result.harness.personal_learning.reason || (result.harness.personal_learning.paused ? "个人学习已暂停。" : "尚未满足自动生效门槛。")}</span>
+          {onOpenPersonalLearning && <button type="button" className="agent-message-review" onClick={(event) => onOpenPersonalLearning(event.currentTarget)}>查看设置</button>}
+        </div>
+      ) : null}
       {reply && <div className={replyClassName}><AgentMarkdown text={reply} citations={citations} /></div>}
       {result.research_context && (
         <div className="agent-research-context" role="status">
@@ -109,7 +127,12 @@ export function AgentResultView({ result, watchlist, onToggleWatchlist, reply = 
         </ResultRenderBoundary>
       )}
       <ResultRenderBoundary result={result}>
-        <AgentEvidenceAndNotes result={result} showRaw={!showDomain} citationPrefix={citationPrefix} />
+        <AgentEvidenceAndNotes
+          result={result}
+          showRaw={!showDomain}
+          citationPrefix={citationPrefix}
+          onSelectNextAction={onSelectNextAction}
+        />
       </ResultRenderBoundary>
     </div>
   );
@@ -164,6 +187,14 @@ const INTENT_LABELS: Record<string, string> = {
   watchlist_review: "自选观察",
   clarify: "需要补充问题",
   stock_research: "股票研究",
+};
+const TOOL_LABELS: Record<string, string> = {
+  stock_observe: "个股观察",
+  news_evidence: "研究证据检索",
+  stock_screen: "条件选股",
+  trend_screen: "趋势筛选",
+  portfolio_backtest: "组合回测",
+  watchlist_review: "自选观察",
 };
 const INTENT_META_LABELS: Record<string, string> = {
   quick: "快速",
@@ -298,7 +329,17 @@ function EvidenceSourceCard({ item, id, citationPrefix }: { item: AgentEvidenceI
   </article>;
 }
 
-function AgentEvidenceAndNotes({ result, showRaw, citationPrefix }: { result: AgentResult; showRaw: boolean; citationPrefix: string }) {
+function AgentEvidenceAndNotes({
+  result,
+  showRaw,
+  citationPrefix,
+  onSelectNextAction,
+}: {
+  result: AgentResult;
+  showRaw: boolean;
+  citationPrefix: string;
+  onSelectNextAction?: (action: string) => void;
+}) {
   const toolCalls = Array.isArray(result.tool_calls) ? result.tool_calls : [];
   const allEvidence = Array.isArray(result.evidence_summary) ? result.evidence_summary : [];
   const evidence = allEvidence.slice(0, MAX_AGENT_EVIDENCE_ITEMS);
@@ -323,7 +364,18 @@ function AgentEvidenceAndNotes({ result, showRaw, citationPrefix }: { result: Ag
           {warnings.map((warning, index) => <p key={index}>{warning}</p>)}
         </div>
       )}
-      {nextActions.length > 0 && <p className="agent-next-actions">可以继续：{nextActions.join("、")}</p>}
+      {nextActions.length > 0 && (
+        onSelectNextAction ? (
+          <div className="agent-next-actions" role="group" aria-label="继续提问建议">
+            <span>可以继续：</span>
+            {nextActions.map((action, index) => (
+              <button key={`${action}-${index}`} type="button" onClick={() => onSelectNextAction(action)}>
+                {action}
+              </button>
+            ))}
+          </div>
+        ) : <p className="agent-next-actions">可以继续：{nextActions.join("、")}</p>
+      )}
       {hasProcess && (
         <details className="agent-process">
           <summary>本次过程</summary>

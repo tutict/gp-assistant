@@ -41,6 +41,43 @@ export interface SentimentParameterProposal {
 
 const PROTECTED_FIELDS: SentimentParameterProposal["protectedFields"] = ["include_st", "market_scope", "industry", "data_source", "tool_permissions"];
 const DEFAULT_PIT_NOTICE = "当前本地缺少真实 PIT 历史情绪数据，仅作为可回测研究候选并可临时应用到筛选条件，不改写正式评分权重。";
+const FIELD_LABELS: Record<string, string> = {
+  max_pe: "市盈率上限 (PE)",
+  max_pb: "市净率上限 (PB)",
+  min_roe: "ROE 下限",
+  min_market_cap_billion: "最小市值",
+  min_deducted_net_profit_billion: "扣非净利润下限",
+  min_deducted_net_profit_margin: "扣非净利率下限",
+  min_deducted_net_profit_growth_rate: "扣非净利增速下限",
+  limit: "候选数量上限",
+  score_profile: "评分风格",
+};
+
+export function sentimentFieldLabel(field: string): string {
+  return FIELD_LABELS[field] || field;
+}
+
+export function formatSentimentFieldValue(field: string, value: unknown): string {
+  if (value === null || value === undefined || value === "") return "未设置";
+  if (typeof value === "number" && Number.isFinite(value)) {
+    if (field === "min_roe") {
+      const pct = Math.abs(value) <= 1 ? value * 100 : value;
+      return `${Number(pct.toFixed(2))}%`;
+    }
+    if (field === "min_deducted_net_profit_margin" || field === "min_deducted_net_profit_growth_rate") {
+      return `${Number(value.toFixed(2))}%`;
+    }
+    if (field === "min_market_cap_billion" || field === "min_deducted_net_profit_billion") {
+      return `${Number(value.toFixed(2))} 亿`;
+    }
+    if (field === "limit") return `${Math.round(value)} 只`;
+    return String(Number(value.toFixed(2)));
+  }
+  if (field === "score_profile") {
+    return ({ balanced: "综合平衡", quality: "稳健质量", trend: "趋势轮动", rotation: "趋势轮动" } as Record<string, string>)[String(value)] || String(value);
+  }
+  return String(value);
+}
 const INTEGER_FIELDS = new Set<keyof ScreenCriteria>(["limit"]);
 const round = (value: number) => Math.round(value * 100) / 100;
 function boundedNumericChange(field: keyof ScreenCriteria, before: number | undefined, ratio: number, reason: string): SentimentParameterChange | null {

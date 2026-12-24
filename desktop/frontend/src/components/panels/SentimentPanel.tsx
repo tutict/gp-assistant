@@ -1,7 +1,7 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ExternalLink, Menu, Play, RefreshCw, Search, Send, X } from "lucide-react";
 import type { LlmSettings, ScreenCriteria, WatchlistItem } from "../../types";
-import { buildSentimentParameterProposal, type SentimentParameterProposal } from "../../lib/evolutionPolicy";
+import { buildSentimentParameterProposal, formatSentimentFieldValue, sentimentFieldLabel, type SentimentParameterProposal } from "../../lib/evolutionPolicy";
 import { getSentimentStrategies, getSentimentStrategyVersions, rollbackSentimentStrategy, saveSentimentStrategy, setSentimentStrategyStatus, validateSentimentStrategy, type SentimentStrategy, type SentimentStrategyVersion } from "../../lib/evolution";
 import type { SentimentEvidence, SentimentSnapshot, SentimentTimelinePoint } from "../../types/sentiment";
 import { normalizeStockCode, normalizeStockCodeForMarket } from "../../lib/format";
@@ -284,6 +284,7 @@ function StockWorkspace({ code, view, props, state, onSelect, stockOpen, onStock
   const [strategyName, setStrategyName] = useState("");
   const [strategySaving, setStrategySaving] = useState(false);
   const [strategyError, setStrategyError] = useState<string>();
+  const [strategySavedNotice, setStrategySavedNotice] = useState<string>();
   const [strategies, setStrategies] = useState<SentimentStrategy[]>([]);
   const [strategyHistory, setStrategyHistory] = useState<Record<string, SentimentStrategyVersion[]>>({});
   useEffect(() => { void getSentimentStrategies().then((result) => setStrategies(result.items)).catch(() => undefined); }, []);
@@ -362,6 +363,7 @@ function StockWorkspace({ code, view, props, state, onSelect, stockOpen, onStock
   const createParameterProposal = () => {
     if (!analysis) return;
     setParameterBacktestError(undefined);
+    setStrategySavedNotice(undefined);
     setParameterProposal(buildSentimentParameterProposal({
       stage: analysis.stage,
       currentCriteria: props.criteria || {},
@@ -439,10 +441,10 @@ function StockWorkspace({ code, view, props, state, onSelect, stockOpen, onStock
   };
   const saveParameterStrategy = async () => {
     if (!parameterProposal?.canSaveStrategy || !parameterProposal.backtest.validationId) return;
-    setStrategySaving(true); setStrategyError(undefined);
+    setStrategySaving(true); setStrategyError(undefined); setStrategySavedNotice(undefined);
     try {
       const name = strategyName.trim() || `情绪${parameterProposal.stage}策略`;
-      await saveSentimentStrategy({
+      const saved = await saveSentimentStrategy({
         strategy_id: strategyIdFromName(name, parameterProposal.stage),
         name,
         stage: parameterProposal.stage,
@@ -461,6 +463,7 @@ function StockWorkspace({ code, view, props, state, onSelect, stockOpen, onStock
       });
       setStrategyName("");
       setStrategies((await getSentimentStrategies()).items);
+      setStrategySavedNotice(`已保存研究候选「${name}」（v${saved.version}），可在下方列表中随时加载或回滚。`);
     } catch (cause) { setStrategyError(cause instanceof Error ? cause.message : String(cause)); }
     finally { setStrategySaving(false); }
   };
@@ -567,18 +570,30 @@ function StockWorkspace({ code, view, props, state, onSelect, stockOpen, onStock
         {analysis && <button type="button" className="btn" disabled={busy || state.asking || parameterBacktestLoading} onClick={createParameterProposal}>按当前情绪优化选股</button>}
       {parameterProposal && <section className="sentiment-parameter-proposal-card" aria-label="情绪选股参数建议">
         <header><h3>情绪选股参数建议</h3><button type="button" className="btn" onClick={() => setParameterProposal(undefined)}>关闭</button></header>
-        <p>模板：{parameterProposal.templateId} · 阶段：{parameterProposal.stage}</p>
+        <p>阶段：{parameterProposal.stage} · 模板：{parameterProposal.templateId}</p>
         <p>{parameterProposal.evidenceSummary || "暂无摘要"}</p>
-        {parameterProposal.changes.length ? <ul>{parameterProposal.changes.map((change) => <li key={String(change.field)}><strong>{String(change.field)}</strong>：{String(change.before ?? "未设置")} → {String(change.after ?? "未设置")}<small>{change.reason}</small></li>)}</ul> : <p>当前证据不足以提出参数调整。系统不会自动放宽风险约束。</p>}
-        {parameterBacktestLoading ? <p className="sentiment-quality-note" role="status">正在运行服务端对照回测验证…</p>
+        {parameterProposal.changes.length ? <ul>{parameterProposal.changes.map((change) => <li key={String(change.field)}><strong>{sentimentFieldLabel(String(change.field))}</strong>：{formatSentimentFieldValue(String(change.field), change.before)} → {formatSentimentFieldValue(String(change.field), change.after)}<small>{change.reason}</small></li>)}</ul> : <p>当前证据不足或自定义筛选条件未设置对应数值，暂不提出参数调整。系统不会自动放宽风险约束。</p>}
+        {parameterBacktestLoading ? <p className="sentiment-quality-note" role="status">正在运行服务端对照回测验证（默认近 180 天、10bps 交易成本）…</p>
           : parameterBacktestError ? <p className="evolution-error" role="alert">回测验证失败：{parameterBacktestError}</p>
           : <p className="sentiment-quality-note" role="status">{parameterProposal.backtest.period === "待回测"
-            ? "保存策略前需完成服务端基线对照回测验证。"
+            ? "保存策略前需完成服务端基线对照回测验证（默认对比近 180 天、10bps 成本）；也可直接临时应用到自定义选股。"
             : `服务端对照验证（${parameterProposal.backtest.period}）：${parameterProposal.backtest.serverPassed ? "通过研究候选门禁" : "未通过门禁"}${parameterProposal.backtest.gateReasons?.length ? `（${parameterProposal.backtest.gateReasons.join("；")}）` : ""}。`}</p>}
+        {parameterProposal.backtest.period !== "待回测" && (
+          <table className="research-method-scores" aria-label="情绪候选回测对照">
+            <thead><tr><th scope="col">对照指标</th><th scope="col">当前基线</th><th scope="col">情绪候选</th></tr></thead>
+            <tbody>
+              <tr><th scope="row">入选标的数</th><td>{parameterProposal.backtest.baseline.returned} 只</td><td>{parameterProposal.backtest.candidate.returned} 只</td></tr>
+              <tr><th scope="row">区间收益</th><td>{formatBacktestPct(parameterProposal.backtest.baseline.totalReturn)}</td><td>{formatBacktestPct(parameterProposal.backtest.candidate.totalReturn)}</td></tr>
+              <tr><th scope="row">相对基准超额</th><td>{formatBacktestPct(parameterProposal.backtest.baseline.excessReturn)}</td><td>{formatBacktestPct(parameterProposal.backtest.candidate.excessReturn)}</td></tr>
+              <tr><th scope="row">最大回撤</th><td>{formatBacktestPct(parameterProposal.backtest.baseline.maxDrawdown)}</td><td>{formatBacktestPct(parameterProposal.backtest.candidate.maxDrawdown)}</td></tr>
+            </tbody>
+          </table>
+        )}
         <p className="sentiment-quality-note">{parameterProposal.pitNotice}</p>
          {parameterProposal.canSaveStrategy && <input className="sentiment-strategy-name" value={strategyName} onChange={(event) => setStrategyName(event.target.value)} placeholder="策略名称（可选）" aria-label="策略名称" />}
-         <div><button type="button" className="btn" disabled={parameterBacktestLoading || !props.criteria || !parameterProposal.changes.length} onClick={() => void runParameterBacktest()}>{parameterBacktestLoading ? "验证中…" : parameterProposal.backtest.period === "待回测" ? "运行服务端对照验证" : "重新对照验证"}</button><button type="button" className="btn" disabled={!parameterProposal.changes.length || !props.onApplyScreenCriteria} onClick={applyParameterProposal}>临时应用到筛选条件</button><button type="button" className="btn" disabled={!parameterProposal.canSaveStrategy || strategySaving} onClick={() => void saveParameterStrategy()}>{strategySaving ? "保存中…" : "保存为研究候选策略"}</button></div>
+         <div><button type="button" className="btn" disabled={parameterBacktestLoading || !props.criteria || !parameterProposal.changes.length} onClick={() => void runParameterBacktest()}>{parameterBacktestLoading ? "验证中…" : parameterProposal.backtest.period === "待回测" ? "运行服务端对照验证" : "重新对照验证"}</button><button type="button" className="btn" disabled={!parameterProposal.changes.length || !props.onApplyScreenCriteria} onClick={applyParameterProposal} title="将跳转至「自定义选股」并临时覆盖所列条件，可随时一键恢复">临时应用到筛选条件</button><button type="button" className="btn" disabled={!parameterProposal.canSaveStrategy || strategySaving} onClick={() => void saveParameterStrategy()}>{strategySaving ? "保存中…" : "保存为研究候选策略"}</button></div>
       </section>}
+      {strategySavedNotice && <p className="sentiment-quality-note" role="status">{strategySavedNotice}</p>}
       {strategyError && <p className="evolution-error" role="alert">{strategyError}</p>}
       <SentimentStrategyPanel strategies={strategies} history={strategyHistory} onLoad={loadStrategy} onToggle={toggleStrategy} onHistory={showStrategyHistory} onRollback={rollbackStrategy} />
       </details>
@@ -610,6 +625,11 @@ function StockWorkspace({ code, view, props, state, onSelect, stockOpen, onStock
       </>}
     </Sheet>
   </div>;
+}
+
+function formatBacktestPct(value: number | null | undefined): string {
+  if (typeof value !== "number" || !Number.isFinite(value)) return "—";
+  return `${(value * 100).toFixed(2)}%`;
 }
 
 function SentimentStrategyPanel({

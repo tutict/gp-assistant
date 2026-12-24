@@ -16,7 +16,8 @@ import { DEFAULT_FILTER_CRITERIA } from "./lib/screenCriteria";
 import { Header } from "./components/Header";
 import { Sidebar } from "./components/Sidebar";
 import { FilterBar, type FilterCriteria } from "./components/FilterBar";
-import { ScreenPanel } from "./components/panels/ScreenPanel";
+import { ScreenPanel, type ScreenMode } from "./components/panels/ScreenPanel";
+import { formatSentimentFieldValue, sentimentFieldLabel } from "./lib/evolutionPolicy";
 import { WatchlistPanel } from "./components/panels/WatchlistPanel";
 import { HkObservePanel } from "./components/panels/HkObservePanel";
 import { PanelFeedback } from "./components/ui/PanelFeedback";
@@ -153,6 +154,9 @@ export default function App({ onMounted }: AppProps) {
   // Filter criteria state
   const [criteria, setCriteria] = useWorkspaceState("app.criteria", DEFAULT_FILTER_CRITERIA);
   const [temporaryCriteriaBackup, setTemporaryCriteriaBackup] = useState<FilterCriteria | null>(null);
+  const [temporaryCriteriaSummary, setTemporaryCriteriaSummary] = useState<string>("");
+  const [screenModeRequest, setScreenModeRequest] = useState<{ mode: ScreenMode; requestId: number } | null>(null);
+  const screenModeRequestIdRef = useRef(0);
 
   useEffect(() => {
     const mobile = isMobileTauriRuntime();
@@ -304,6 +308,20 @@ export default function App({ onMounted }: AppProps) {
   }, [navigate, setSelectedStock]);
   const applyEvolutionCriteria = useCallback((next: ScreenCriteria) => {
     setTemporaryCriteriaBackup((existing) => existing ?? criteria);
+    const summaryParts: string[] = [];
+    for (const [key, value] of [
+      ["max_pe", next.max_pe],
+      ["max_pb", next.max_pb],
+      ["min_roe", next.min_roe],
+      ["min_market_cap_billion", next.min_market_cap_billion],
+      ["limit", next.limit],
+      ["score_profile", next.score_profile],
+    ] as const) {
+      if (value !== undefined && value !== null) {
+        summaryParts.push(`${sentimentFieldLabel(key)}：${formatSentimentFieldValue(key, value)}`);
+      }
+    }
+    setTemporaryCriteriaSummary(summaryParts.join(" · "));
     setCriteria((previous) => ({
       ...previous,
       minRoe: next.min_roe == null ? previous.minRoe : String(next.min_roe * 100),
@@ -313,11 +331,14 @@ export default function App({ onMounted }: AppProps) {
       resultLimit: next.limit ?? previous.resultLimit,
       scoreProfile: next.score_profile ?? previous.scoreProfile,
     }));
+    const nextRequestId = ++screenModeRequestIdRef.current;
+    setScreenModeRequest({ mode: "customScreen", requestId: nextRequestId });
   }, [criteria, setCriteria]);
   const restoreTemporaryCriteria = useCallback(() => {
     if (!temporaryCriteriaBackup) return;
     setCriteria(temporaryCriteriaBackup);
     setTemporaryCriteriaBackup(null);
+    setTemporaryCriteriaSummary("");
   }, [setCriteria, temporaryCriteriaBackup]);
   const handoffToAgent = useCallback((prompt: string) => {
     setAgentDraftRequest((prev) => ({ prompt, requestId: (prev?.requestId ?? 0) + 1 }));
@@ -407,7 +428,7 @@ export default function App({ onMounted }: AppProps) {
         <div className="workbench-notices">
       {!credentialsReady && <p role="status">密钥正在初始化，可继续本地编辑；模型提交与设置保存暂不可用。</p>}
       {credentialError && <PanelFeedback kind="error" title="密钥保存状态" description={credentialError} action={credentialMigrationPending ? <button type="button" onClick={() => void retryCredentialMigration()}>重试安全迁移</button> : undefined} />}
-      {temporaryCriteriaBackup && <PanelFeedback kind="empty" title="已临时应用情绪筛选候选" description="当前筛选条件为研究候选临时覆盖，不影响正式评分权重，也不改动行业与板块保护字段。" action={<button type="button" className="action-btn" onClick={restoreTemporaryCriteria}>恢复应用前条件</button>} />}
+      {temporaryCriteriaBackup && <PanelFeedback kind="empty" title="已临时应用情绪筛选候选（已切至自定义选股）" description={temporaryCriteriaSummary ? `当前覆盖：${temporaryCriteriaSummary}。不影响正式评分权重，也不改动行业与板块保护字段。` : "当前筛选条件为研究候选临时覆盖，不影响正式评分权重，也不改动行业与板块保护字段。"} action={<button type="button" className="action-btn" onClick={restoreTemporaryCriteria}>恢复应用前条件</button>} />}
         </div>
         {view === "screen" && (
           market === "hk" ? null : <FilterBar status={marketStatus} onStatusChange={setMarketStatus} />
@@ -424,11 +445,13 @@ export default function App({ onMounted }: AppProps) {
                   onObserveStock={observeStock} onNewsStock={openNewsForStock}
                   onRunBacktest={runCurrentCriteriaBacktest} mobileRuntime={mobileRuntime}
                   onMarketDataChanged={refreshMarketStatus}
+                  preferredModeRequest={screenModeRequest}
                 /></WorkspaceErrorBoundary>
               </div> : <WorkspaceErrorBoundary label="选股"><ScreenPanel
                 active={view === "screen"}
                 criteria={criteria} onCriteriaChange={setCriteria} watchlist={visibleWatchlist} onWatchlistChange={setMarketWatchlist}
                 onObserveStock={observeStock} onNewsStock={openNewsForStock} onRunBacktest={runCurrentCriteriaBacktest} mobileRuntime={mobileRuntime} marketStatus={marketStatus}
+                preferredModeRequest={screenModeRequest}
               /></WorkspaceErrorBoundary>}
             </div>
           )}

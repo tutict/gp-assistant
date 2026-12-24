@@ -313,4 +313,72 @@ describe("ResearchMethodWorkbench", () => {
     await act(async () => buttonByText("确认应用").props.onClick());
     expect(gepaApi.applyGepaRun).toHaveBeenCalledWith("run-1", "base-v1");
   });
+
+  it("shows Chinese personal learning metadata, method preview, evaluate feedback and two-step version deletion", async () => {
+    evolutionApi.getPersonalLearningState.mockResolvedValue({
+      user_scope_id: "local-default",
+      settings: sampleProfile().settings,
+      active_version: {
+        enabled: true,
+        paused: false,
+        allow_remote_learning_llm: false,
+        user_scope_id: "local-default",
+        version_id: "plv-100",
+        source_kind: "real_conversations",
+        method_body: "先核验现金流再看估值。",
+      },
+      migrated_rules: [],
+      suppressed_kinds: [],
+      samples_summary: { total: 3, labeled_count: 2, correction_count: 1, feedback_count: 1, verified_tool_count: 0, unlabeled_count: 1 },
+      versions: [{
+        version_id: "plv-100",
+        user_scope_id: "local-default",
+        profile_id: "value_compounder_v1",
+        base_prompt_version: "rig-agent-runtime-v1",
+        status: "active",
+        source_kind: "real_conversations",
+        method_body: "先核验现金流再看估值。",
+        rule_ids: [],
+        train_sample_ids: ["s1"],
+        val_sample_ids: ["s2"],
+        split_strategy: "session_time_split",
+        eval_summary: {},
+        gate_passed: true,
+        gate_reasons: [],
+        remote_llm_used: false,
+        created_at: 1,
+      }],
+      gepa_engine_status: { compiled: true, allowed: true, synthetic_benchmark_disclosure: "固定合成测试集" },
+    } as never);
+    evolutionApi.evaluatePersonalLearning.mockResolvedValue({
+      version_id: "plv-101",
+      gate_passed: false,
+      auto_applied: false,
+      gate_reasons: ["验证集缺少带质量标签的样本"],
+    });
+    evolutionApi.actOnPersonalLearningVersion.mockResolvedValue({ ok: true });
+
+    await act(async () => {
+      renderer = create(<ResearchMethodWorkbench llm={{ model: "test-model", credential_ref: "provider-ref" }} />);
+    });
+    await flush();
+
+    const fullText = textOf(renderer.root);
+    expect(fullText).toContain("来源：真实对话");
+    expect(fullText).toContain("切分：按会话与时间切分");
+    expect(fullText).toContain("查看学习约束正文");
+    expect(fullText).toContain("先核验现金流再看估值。");
+
+    await act(async () => buttonByText("立即评估个人学习候选").props.onClick());
+    await flush();
+    expect(textOf(renderer.root)).toContain("本次评估未通过门禁：验证集缺少带质量标签的样本");
+
+    // Deleting a version requires two-step confirmation.
+    await act(async () => buttonByText("删除版本").props.onClick());
+    expect(evolutionApi.actOnPersonalLearningVersion).not.toHaveBeenCalled();
+    await act(async () => buttonByText("确认删除").props.onClick());
+    await flush();
+    expect(evolutionApi.actOnPersonalLearningVersion).toHaveBeenCalledWith("plv-100", "delete");
+    expect(textOf(renderer.root)).toContain("已删除版本 plv-100");
+  });
 });

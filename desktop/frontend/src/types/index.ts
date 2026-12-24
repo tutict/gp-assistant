@@ -925,6 +925,12 @@ export interface ResearchAnswer {
   created_at_epoch_ms?: number;
   model_warning?: string;
   vector_warning?: string;
+  evidence_status?: EvidenceStatusSummary | null;
+  remote_evidence_policy?: {
+    remote_safe_only?: boolean;
+    private_evidence_egress_allowed?: boolean;
+    warning?: string;
+  } | null;
 }
 
 export interface ResearchThread {
