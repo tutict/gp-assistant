@@ -2,26 +2,26 @@
 
 **股选优**是一款面向中国股票市场研究的跨平台工作台。A 股提供智能选股、个股观察、严格样本外回测、新闻与本地 RAG 证据、个股情绪和研究 Agent；港股以完整研究工作流为目标，覆盖普通股目录、自选、观察、财务、筛选、回测、新闻与本地 RAG、情绪及研究 Agent，并按数据证据分阶段开放。用户可以在设置中切换市场，研究结果始终绑定当前市场上下文；未达到数据门槛的能力会明确显示状态并保持禁用。
 
-项目使用 **Tauri 2 + Rust + React/TypeScript**，Windows 桌面端与 Android 端共享界面和 Rust 核心能力。当前稳定版本为 **[v0.6.4](https://github.com/tutict/gp-assistant/releases/tag/v0.6.4)**，重点更新公司资料与消息证据、研究工作区、移动端交互、缓存可靠性和发布构建；详情见[版本说明](docs/release-notes-v0.6.4.md)。
+项目使用 **Tauri 2 + Rust + React/TypeScript**，Windows 桌面端与 Android 端共享界面和 Rust 核心能力。当前版本为 **[v0.6.5](https://github.com/tutict/gp-assistant/releases/tag/v0.6.5)**，重点升级 Agent/RAG 统一路由与证据契约、真实对话个人学习与 GEPA 治理、服务端权威情绪参数验证、财经信息并发抓取与安全加固，以及桌面研究工作区与易用性体验；详情见[版本说明](docs/release-notes-v0.6.5.md)。
 
 > 股选优只提供研究、筛选和策略验证工具，不构成投资建议，不承诺任何收益。市场有风险，投资需谨慎。
 
 ![股选优界面](./current-guxuanyou.png)
 
-## v0.6.4 更新重点
+## v0.6.5 更新重点
 
-- **研究证据更完整**：A 股公司资料保留来源和抓取时间；新闻、政策和媒体消息区分发布时间、抓取时间、来源和部分失败状态；研究 Agent 可在复盘抽屉中查看事件时间线、工具调用和最终回答。
-- **桌面与手机操作更稳定**：统一加载、成功、部分失败和失败反馈；手机主要操作保持 48px 触控尺寸；软键盘、系统返回、设置 Sheet、焦点恢复和短横屏模型编辑均有适配。
-- **回测与选股结果更易核验**：结果摘要优先展示范围、日期、方式和成本；回测保留严格滚动样本外约束、逐折明细、基准对比和波动率诊断；截图和交互门禁保持原有严格阈值。
-- **数据更新更可控**：公司资料按请求代次发布，旧响应不能覆盖新结果；缓存写入和公开数据读取有大小上限，失败时保留可用缓存并显示重试原因；外部来源在授权或证据不足时保持关闭。
-- **发布包已更新**：Windows x64 NSIS 安装包和 Android ARM64 签名 APK 已上传到 v0.6.4 Release。Windows 安装包当前未进行 Authenticode 签名，Android APK 保持 `com.tutict.stockoptimizer` 包名和原签名。
+- **Agent 与 RAG 统一编排和证据契约**：普通 Agent 每次运行生成结构化 `task_plan`，意图或证券范围不明确时优先澄清；Agent 与消息页研究问答共用 `query_research_evidence_shared`（`research-evidence-v2`）、统一 `as_of` 时间过滤、`remote_safe_only` 隐私边界、`[E#]`/`[C#]` 引用校验与证据状态提示；`quick` 模式迁移至 `quick_agent_v1`（未配置模型时优雅回退本地基线）。
+- **真实对话个人学习与 GEPA 治理**：移除独立“研究画像”入口，通过可恢复 SQLite `v3` 迁移整合历史规则；开启个人学习后按当前用户（`user_scope_id`）从真实对话、工具轨迹、引用与反馈构造样本，按会话/时间防泄漏切分并通过带标签门禁后自动应用，支持版本暂停、恢复、回滚、删除与本地优先脱敏；内置 GEPA 评测集明确标注为 `synthetic_benchmark`。
+- **情绪参数服务端权威验证与临时应用**：情绪参数建议由后端在动态历史区间上计算同快照基线/候选多指标（入选数、收益、超额、回撤、10bps 成本）并签发权威 `validation_id`，禁止客户端伪造通过或改写正式 PIT `ScoringParameters` 权重；前端支持中文指标对照、临时应用至自定义选股及一键还原原条件。
+- **财经信息抓取提速与可靠性加固**：Windows 财经信息抓取反转为 reqwest-first + 有界重试 + 非阻塞超时强杀 PowerShell 回退；按股源、公开源与美股简报并行执行且保留单股部分成功；修复 SQLite 主键冲突、RFC 2822/偏移时间戳下游兼容、HTML 祖先日期伪造、CDATA/字面量 `<` 截断、摘要补抓冷却/去重与港股研究库重复全量入库。
+- **工作区易用性与核心缺陷修复**：修复跨市场自选误删、龙虎榜机构净买筛选贯通、MA120/60 日趋势预热与回测参数传递等 9 项缺陷；升级情绪提案、个人学习、Agent 与消息问答的“当前状态 / 将发生什么 / 结果是否生效”可见反馈；升级 Tauri `2.13.1`、TypeScript `7.1.2`、Vite `8.4.6` 及多项低风险 Rust/npm 补丁依赖。
 
 ## 下载与安装
 
-请前往 [股选优 v0.6.4](https://github.com/tutict/gp-assistant/releases/tag/v0.6.4) 下载当前稳定版，或在 [GitHub Releases](https://github.com/tutict/gp-assistant/releases) 查看全部版本：
+请前往 [股选优 v0.6.5](https://github.com/tutict/gp-assistant/releases/tag/v0.6.5) 下载最新正式版，或在 [GitHub Releases](https://github.com/tutict/gp-assistant/releases) 查看全部版本：
 
-- **Windows 10/11 x64**：[guxuanyou_0.6.4_windows_x64_setup.exe](https://github.com/tutict/gp-assistant/releases/download/v0.6.4/guxuanyou_0.6.4_windows_x64_setup.exe)（当前安装包未进行 Authenticode 签名）
-- **Android 7.0 及以上**：[guxuanyou_0.6.4_android_aarch64_release_signed.apk](https://github.com/tutict/gp-assistant/releases/download/v0.6.4/guxuanyou_0.6.4_android_aarch64_release_signed.apk)（APK 已签名，包名 `com.tutict.stockoptimizer`）
+- **Windows 10/11 x64**：[guxuanyou_0.6.5_windows_x64_setup.exe](https://github.com/tutict/gp-assistant/releases/download/v0.6.5/guxuanyou_0.6.5_windows_x64_setup.exe)（当前安装包未进行 Authenticode 签名）
+- **Android 7.0 及以上**：[guxuanyou_0.6.5_android_aarch64_release_signed.apk](https://github.com/tutict/gp-assistant/releases/download/v0.6.5/guxuanyou_0.6.5_android_aarch64_release_signed.apk)（APK 已签名，包名 `com.tutict.stockoptimizer`）
 
 Android 安装时如果系统提示“未知来源应用”，请只为当前文件来源临时授权。升级安装必须使用相同签名的 APK；正式发布包会保留一致的应用签名。
 
@@ -108,7 +108,7 @@ Walk-forward 回测把每个调仓日至下一调仓日视为独立样本外区�
 
 ### adaptive_swing_v1 发布验证
 
-> **v0.6.4 状态：常规发布检查已通过，adaptive 严格门槛尚未验证。** 当前可用数据不包含覆盖回测区间的全市场点时（PIT）历史因子、上市、ST 与可交易状态，因此本版本不宣称 adaptive 严格发布门槛已经通过。严格回测语义保持不变：缺少 `factor_snapshots` 等必要证据时会在历史行情预取前明确失败，不使用当前数据回填；普通 `candidate_snapshot` 回测仍可正常使用。完整 PIT 数据采集作为后续独立工作。
+> **v0.6.5 状态：常规发布检查已通过，adaptive 严格门槛尚未验证。** 当前可用数据不包含覆盖回测区间的全市场点时（PIT）历史因子、上市、ST 与可交易状态，因此本版本不宣称 adaptive 严格发布门槛已经通过。严格回测语义保持不变：缺少 `factor_snapshots` 等必要证据时会在历史行情预取前明确失败，不使用当前数据回填；普通 `candidate_snapshot` 回测仍可正常使用。完整 PIT 数据采集作为后续独立工作。
 
 发布验证前必须准备覆盖回测区间的全市场日线，以及带报告期和实际可见日期的历史因子快照；只有当前单期财务快照时，不能形成至少 60 个严格样本外折次的有效证据。
 
