@@ -1154,7 +1154,7 @@ export interface AgentAnswerSection {
 export interface AgentHarnessMeta {
   prompt_version?: string;
   policy_version?: string;
-  profile_id?: "deterministic_v1" | "hot_money_early_v1" | "value_compounder_v1" | string;
+  profile_id?: "deterministic_v1" | "quick_agent_v1" | "hot_money_early_v1" | "value_compounder_v1" | string;
   model_used?: boolean;
   model?: string | null;
   model_outcome?: string;

@@ -323,3 +323,117 @@ fn vector_retrieval_rechecks_scope_and_content_after_a_concurrent_refresh() {
         "returned changed candidates for: {incorrectly_returned:?}"
     );
 }
+
+#[test]
+fn query_never_evicts_policy_official_behind_lower_tier_diversity_groups() {
+    let path = temporary_database_path("query-policy-official-priority");
+    let store = ResearchStore::open(&path).expect("research store should open");
+    store
+        .ingest_documents(&[
+            json!({
+                "document_id": "policy-1",
+                "title": "国务院新能源产业支持政策",
+                "content": "policyrankprobe 政策明确支持储能电池发展",
+                "source_tier": "policy_official",
+                "published_at": "Thu, 24 Dec 2026 09:00:00 GMT"
+            }),
+            json!({
+                "document_id": "filing-1",
+                "title": "公司公告",
+                "content": "policyrankprobe 公告披露储能订单",
+                "source_tier": "filing",
+                "published_at": "2026-12-24 09:00:00+08:00"
+            }),
+            json!({
+                "document_id": "fin-1",
+                "title": "财务快照",
+                "content": "policyrankprobe 毛利率保持稳定",
+                "source_tier": "financial_snapshot",
+                "published_at": "2026-12-24"
+            }),
+            json!({
+                "document_id": "news-1",
+                "title": "媒体报道",
+                "content": "policyrankprobe 媒体跟踪储能动态",
+                "source_tier": "news",
+                "published_at": "2026-12-24 08:00:00"
+            }),
+        ])
+        .unwrap();
+
+    let result = store
+        .query(&json!({
+            "query": "policyrankprobe",
+            "top_k": 3,
+            "as_of": "2026-12-24T12:00:00Z"
+        }))
+        .expect("query with RFC 2822 & offset timestamps must succeed");
+    let tiers = result["citations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|citation| citation["source_tier"].as_str().unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(tiers.len(), 3);
+    assert_eq!(
+        tiers[0], "policy_official",
+        "policy_official must occupy the top official slot instead of being evicted: {tiers:?}"
+    );
+
+    drop(store);
+    remove_sqlite_files(&path).unwrap();
+}
+
+#[test]
+fn metadata_refresh_indexes_entity_terms_and_prunes_old_rfc2822_news() {
+    let path = temporary_database_path("entity-fts-and-rfc2822-retention");
+    let store = ResearchStore::open(&path).expect("research store should open");
+    store
+        .ingest_documents(&[
+            json!({
+                "document_id": "entity-doc",
+                "title": "储能行业跟踪",
+                "content": "固定正文内容保持不变",
+                "source_tier": "news",
+                "entities": ["原始主体"],
+                "published_at": "2026-12-24 08:00:00"
+            }),
+            json!({
+                "document_id": "old-rfc2822-news",
+                "title": "陈旧新闻",
+                "content": "rfc2822retentionprobe 两年前的历史快讯",
+                "source_tier": "news_media",
+                "published_at": "Mon, 01 Jan 2024 08:00:00 GMT"
+            }),
+        ])
+        .unwrap();
+
+    // Update entities on unchanged content — must index space-separated entity words, not JSON quotes.
+    store
+        .ingest_documents(&[json!({
+            "document_id": "entity-doc",
+            "title": "储能行业跟踪",
+            "content": "固定正文内容保持不变",
+            "source_tier": "news",
+            "entities": ["宁德时代", "比亚迪"],
+            "published_at": "2026-12-24 08:00:00"
+        })])
+        .unwrap();
+
+    let found = store
+        .query(&json!({"query": "宁德时代", "top_k": 5}))
+        .expect("refreshed entity must be searchable via FTS");
+    assert_eq!(found["citations"].as_array().unwrap().len(), 1);
+    assert_eq!(found["citations"][0]["document_id"], "entity-doc");
+
+    let stale = store
+        .query(&json!({"query": "rfc2822retentionprobe", "top_k": 5}))
+        .expect("query should succeed");
+    assert!(
+        stale["citations"].as_array().unwrap().is_empty(),
+        "RFC 2822 news older than 365 days must be pruned by retention"
+    );
+
+    drop(store);
+    remove_sqlite_files(&path).unwrap();
+}

@@ -1,5 +1,12 @@
 import { describe, expect, it } from "vitest";
-import { parseEvolutionProfile, parseEvolutionReview, parseSentimentStrategies, parseSentimentStrategyVersions } from "./evolutionContracts";
+import {
+  parseEvolutionProfile,
+  parseEvolutionReview,
+  parseSentimentStrategies,
+  parseSentimentStrategySaveResponse,
+  parseSentimentStrategyValidationResponse,
+  parseSentimentStrategyVersions,
+} from "./evolutionContracts";
 describe("evolution API contracts", () => {
   it("preserves a review of a run that produced no answer", () => {
     const review = { review_id: "review-empty", run_id: "failed-run", conversation_id: null, status: "draft", review_mode: "deterministic", research_goal: "Review cancelled research", evidence_and_process: { evidence_ids: [], tool_calls: [] }, conclusion_quality: { answer: "", has_answer: false }, blind_spot_candidates: [], rule_candidates: [], model_feedback: null };
@@ -28,5 +35,47 @@ describe("evolution API contracts", () => {
     const version = { version: 1, payload: { criteria: { max_pe: 20 } }, status: "superseded", created_at: 100 };
     expect(parseSentimentStrategyVersions({ strategy_id: "s1", items: [version] }).items[0].status).toBe("superseded");
     expect(() => parseSentimentStrategyVersions({ strategy_id: "s1", items: [{ ...version, version: "one" }] })).toThrow(/version/i);
+  });
+  it("preserves server-authoritative validation metadata on strategy save and validate responses", () => {
+    const saved = parseSentimentStrategySaveResponse({
+      strategy_id: "s1",
+      version: 2,
+      status: "active",
+      validation_id: "val-abc",
+      validation_tier: "research_candidate_only",
+      formal_scoring_eligible: false,
+    });
+    expect(saved.validation_id).toBe("val-abc");
+    expect(saved.validation_tier).toBe("research_candidate_only");
+    expect(saved.formal_scoring_eligible).toBe(false);
+
+    const validated = parseSentimentStrategyValidationResponse({
+      validation_id: "val-abc",
+      passed: true,
+      period: "2026-06-01 ~ 2026-12-01",
+      baseline: { returned: 10, maxDrawdown: -0.08, concentration: 0.25 },
+      candidate: { returned: 8, maxDrawdown: -0.06, concentration: 0.22 },
+      criteria: { max_pe: 25, limit: 20 },
+      changes: [],
+      gate_reasons: ["收益达标"],
+      validation_tier: "research_candidate_only",
+      formal_scoring_eligible: false,
+      pit_notice: "仅供研究",
+      created_at: 1000,
+    });
+    expect(validated.passed).toBe(true);
+    expect(validated.validation_id).toBe("val-abc");
+    expect(validated.baseline.returned).toBe(10);
+    expect(() => parseSentimentStrategyValidationResponse({ validation_id: "val-abc", passed: "yes" })).toThrow(/passed/i);
+    expect(() => parseSentimentStrategyValidationResponse({
+      validation_id: "val-abc",
+      passed: true,
+      formal_scoring_eligible: false,
+      validation_tier: "research_candidate_only",
+      period: "2026-06-01 ~ 2026-12-01",
+      baseline: null,
+      candidate: { returned: 8 },
+      criteria: {},
+    })).toThrow(/baseline/i);
   });
 });

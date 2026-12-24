@@ -6,7 +6,7 @@
 
 ### RAG
 
-- 研究数据库 schema 为 `3`，由 `desktop/src-tauri/src/research.rs` 统一维护。
+- 研究数据库 schema 为 `3`，由 `desktop/src-tauri/src/research/schema.rs` 维护（经由 `desktop/src-tauri/src/research.rs` facade 暴露）。
 - 文档先规范化再分块；内容哈希不变时保留已读状态和向量，已被回答引用的内容变更会生成 revision。
 - 检索默认使用 BM25；Windows 在当前模型可用时使用 512 维归一化向量，并以 RRF（`k=60`）融合。
 - 来源层级固定为 `filing`、`financial_snapshot`、`news`、`research_report`、`community`。社区证据不能单独支撑事实结论。
@@ -27,13 +27,13 @@
 
 - 执行顺序固定为“本地工具取证 -> 模型综合 -> 证据与风险校验 -> 安全合并”。模型不能覆盖工具返回的 `action`、`data` 或证据事实。
 - Rig runtime 位于 `desktop/src-tauri/src/rig_runtime.rs`，由 `rig-core` 和 `rig-agent` 0.42 提供 provider、消息、流、工具 schema、工具循环和错误类型；Tauri 只保留兼容 payload/event/ledger 边界。
-- `rig-core` 与 `rig-agent` 是桌面必选依赖，默认桌面和 Android 构建都使用同一 Rig runtime；`quick / deterministic_v1` 仍跳过 provider。
+- `rig-core` 与 `rig-agent` 是桌面必选依赖，默认桌面和 Android 构建都使用同一 Rig runtime；`quick` 模式已迁移至 `quick_agent_v1`（配置可用模型时走受限工具循环，未配置或回退时返回本地基线结果），仅纯本地确定性基线保留为 `deterministic_v1`。
 - Rig 模型请求必须复用应用的 endpoint 校验、超时、请求/响应大小限制、代理、取消和脱敏策略；Rig 不能自行持有凭据或绕过审计。OpenAI-compatible `full_url` 使用 Rig provider extension 覆盖 completion path；Responses/Anthropic 的自定义 full URL fail closed 并回退本地结果。
 - Rig 工具只接收现有 dispatcher 的回调。授权、参数校验、超时、取消、脱敏和事件账本仍由原执行链负责，第一阶段不注册写操作或无限工具循环。
 - 工具轨迹状态由 Rig AgentHook::on_tool_result 的结构化 ToolResult::status_name() 产生，再映射为兼容事件状态；不得根据工具返回文本猜测成功或失败。
 - Rig 证据上下文只包装 `ResearchStore` 的结果，保留 `document_id`、`chunk_id`、来源名称/层级、公开 URL、发布时间、引用编号和检索分数；SQLite FTS5、向量 embedding、RRF 融合、来源排序与 `[C#]` 门禁不迁移。
 - 跨请求对话历史只接受 payload 中最近 12 条、每条最多 2000 字符的显式历史，并在进入 Rig 前脱敏；runtime 不保留进程全局 conversation memory。
-- 快速模式为 `deterministic_v1`，不调用模型；专家模式为 `hot_money_early_v1`；研报模式为 `value_compounder_v1`。
+- 快速模式为 `quick_agent_v1`（未配置模型或回退时返回本地基线 `deterministic_v1` 语义）；专家模式为 `hot_money_early_v1`；研报模式为 `value_compounder_v1`。
 - 仅接受显式传入的模型连接；错误、超时、无效 JSON、未知引用和越界内容必须回退本地工具结果。
 - 模型输出的 `reply` 和事实 bullet 必须邻近引用有效 `[E#]`；直接交易建议、收益承诺和操纵市场内容必须拒绝。
 - 错误、成功结果和运行账本都必须脱敏 API key、完整 URL 凭据、查询参数秘密和私有模型地址。
@@ -107,7 +107,7 @@ cargo test --manifest-path desktop\src-tauri\Cargo.toml --lib research::tests::f
 - 开启个人学习后，系统按当前用户（`user_scope_id`）从真实 Agent 对话、工具轨迹、证据引用、用户纠偏与明确反馈构造样本，按会话/时间切分训练与验证集防止泄漏；无标签普通对话不单独证明质量；仅在安全、引用/事实保留、无泄漏与带标签验证门禁全通过后自动应用到该用户的普通 Agent，并在 `harness.personal_learning` 记录生效版本，支持暂停、恢复、删除与回滚。
 - 个人学习默认本地存储与使用；向远程模型发送个人学习方法前必须开启显式开关并脱敏密钥、凭据、私有端点与非必要原文。内置 GEPA 评测集（`agent-gepa-eval-v1`）明确标注为 `synthetic_benchmark`，仅用于回归基线，不作为真实对话效果证明。
 - Agent 与消息页研究问答共用 `research::query_research_evidence_shared`（契约 `research-evidence-v2`）、统一 `as_of` 时间过滤、`remote_safe_only` 权限、社区线索拦截、`[E#]`/`[C#]` 证据引用与 `ready`/`missing`/`stale`/`community_only`/`unavailable` 状态语义；普通 Agent 每次运行生成结构化 `task_plan`，意图或证券范围不明确时先澄清而不盲目跑选股工具。
-- 情绪参数候选由服务端 `api_sentiment_strategy_validate` 基于动态历史区间和同快照基线/候选多指标（入选数、收益、超额、回撤与 10bps 交易成本）产出权威 `validation_id`；`api_sentiment_strategy_save` 拒绝客户端自填 `passed: true` 及任何 `scoring_parameters` 写入；前端临时应用保留应用前条件一键还原且不改动行业/市场范围保护字段。在缺少真实 PIT 历史情绪数据前，情绪候选始终保持 `validation_tier: "research_candidate_only"`、`formal_scoring_eligible: false`，不改写正式评分权重。
+- 情绪参数候选由服务端通过冻结命令 `api_sentiment_strategy_save`（`op: "validate"` 分发至 `validate_sentiment_strategy`）基于动态历史区间和同快照基线/候选多指标（入选数、收益、超额、回撤与 10bps 交易成本）产出权威 `validation_id`；保存路径拒绝客户端自填 `passed: true` 及任何 `scoring_parameters` 写入；前端临时应用保留应用前条件一键还原且不改动行业/市场范围保护字段。在缺少真实 PIT 历史情绪数据前，情绪候选始终保持 `validation_tier: "research_candidate_only"`、`formal_scoring_eligible: false`，不改写正式评分权重。
 
 ## RAG and Agent evaluation upgrade (2026-10-01)
 

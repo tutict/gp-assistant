@@ -4,8 +4,14 @@ use crate::wire_values::truncate_for_note;
 use base64::engine::general_purpose;
 #[cfg(windows)]
 use base64::Engine;
+#[cfg(windows)]
+use std::io::Read as _;
 #[cfg(not(mobile))]
 use std::process::Command;
+#[cfg(windows)]
+use std::process::Stdio;
+#[cfg(windows)]
+use std::time::{Duration, Instant};
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct PowerShellHttpResponse {
@@ -22,17 +28,7 @@ struct PowerShellResponseEnvelope {
 }
 
 #[cfg(windows)]
-pub(crate) fn powershell_http_get_bytes(url: &str, timeout_secs: u64) -> Result<Vec<u8>, String> {
-    powershell_http_get_response(url, timeout_secs).map(|response| response.body)
-}
-
-#[cfg(windows)]
-pub(crate) fn powershell_http_get_response(
-    url: &str,
-    timeout_secs: u64,
-) -> Result<PowerShellHttpResponse, String> {
-    let timeout_ms = timeout_secs.saturating_mul(1000).max(1000).to_string();
-    let script = r#"& {
+const POWERSHELL_HTTP_SCRIPT: &str = r#"& {
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
@@ -40,18 +36,29 @@ $OutputEncoding = [Console]::OutputEncoding
 $u = $env:GP_HTTP_URL
 $timeoutMs = [int]$env:GP_HTTP_TIMEOUT_MS
 $maxBytes = [long]$env:GP_HTTP_MAX_BYTES
+$ua = $env:GP_HTTP_UA
+$referer = $env:GP_HTTP_REFERER
+$accept = $env:GP_HTTP_ACCEPT
+$allowRedirect = ($env:GP_HTTP_ALLOW_REDIRECT -eq '1')
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 $request = [System.Net.WebRequest]::Create($u)
+if (-not ($request -is [System.Net.HttpWebRequest])) {
+  throw 'PowerShell HTTP 只允许 http/https 协议'
+}
 $request.Method = 'GET'
 $request.Timeout = $timeoutMs
 $request.ReadWriteTimeout = $timeoutMs
-if ($request -is [System.Net.HttpWebRequest]) {
-  $request.UserAgent = 'Mozilla/5.0 GuXuanYou/0.3 financial'
-  $request.Accept = '*/*'
-  $request.AutomaticDecompression = [Net.DecompressionMethods]::GZip -bor [Net.DecompressionMethods]::Deflate
-}
+$request.UserAgent = $ua
+$request.Accept = $accept
+$request.AllowAutoRedirect = $allowRedirect
+if ($referer) { $request.Referer = $referer }
+$request.AutomaticDecompression = [Net.DecompressionMethods]::GZip -bor [Net.DecompressionMethods]::Deflate
 $response = $request.GetResponse()
 try {
+  $statusCode = [int]$response.StatusCode
+  if ($statusCode -lt 200 -or $statusCode -ge 300) {
+    throw "PowerShell HTTP $statusCode"
+  }
   if ($response.ContentLength -gt $maxBytes) { throw 'PowerShell HTTP 响应超过读取上限' }
   $stream = $response.GetResponseStream()
   $memory = New-Object System.IO.MemoryStream
@@ -74,18 +81,46 @@ try {
   if ($response) { $response.Dispose() }
 }
 }"#;
+
+#[cfg(windows)]
+fn validate_powershell_http_url(url: &str) -> Result<(), String> {
+    let parsed = reqwest::Url::parse(url.trim())
+        .map_err(|_| "PowerShell HTTP URL 格式不正确".to_string())?;
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return Err("PowerShell HTTP 只允许 http/https 协议".to_string());
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+fn powershell_http_get_response_internal(
+    url: &str,
+    timeout_secs: u64,
+    user_agent: &str,
+    referer: &str,
+    accept: &str,
+    allow_auto_redirect: bool,
+) -> Result<PowerShellHttpResponse, String> {
+    validate_powershell_http_url(url)?;
+    let timeout_ms = timeout_secs.saturating_mul(1000).max(1000).to_string();
     let mut command = Command::new("powershell.exe");
-    #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
         command.creation_flags(0x08000000);
     }
-    let output = command
+    let mut child = command
         .env("GP_HTTP_URL", url)
         .env("GP_HTTP_TIMEOUT_MS", timeout_ms.as_str())
         .env(
             "GP_HTTP_MAX_BYTES",
             super::PUBLIC_HTTP_MAX_RESPONSE_BYTES.to_string(),
+        )
+        .env("GP_HTTP_UA", user_agent)
+        .env("GP_HTTP_REFERER", referer)
+        .env("GP_HTTP_ACCEPT", accept)
+        .env(
+            "GP_HTTP_ALLOW_REDIRECT",
+            if allow_auto_redirect { "1" } else { "0" },
         )
         .args([
             "-NoLogo",
@@ -93,13 +128,65 @@ try {
             "-ExecutionPolicy",
             "Bypass",
             "-Command",
-            script,
+            POWERSHELL_HTTP_SCRIPT,
         ])
-        .output()
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
         .map_err(|error| format!("PowerShell HTTP 启动失败：{error}"))?;
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        let stdout = String::from_utf8_lossy(&output.stdout);
+
+    let stdout_reader = child.stdout.take().map(|mut pipe| {
+        std::thread::spawn(move || {
+            let mut buffer = Vec::new();
+            let _ = pipe.read_to_end(&mut buffer);
+            buffer
+        })
+    });
+    let stderr_reader = child.stderr.take().map(|mut pipe| {
+        std::thread::spawn(move || {
+            let mut buffer = Vec::new();
+            let _ = pipe.read_to_end(&mut buffer);
+            buffer
+        })
+    });
+
+    let deadline = Instant::now() + Duration::from_secs(timeout_secs.saturating_add(2).max(3));
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) => {
+                if Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    if let Some(handle) = stdout_reader {
+                        let _ = handle.join();
+                    }
+                    if let Some(handle) = stderr_reader {
+                        let _ = handle.join();
+                    }
+                    return Err(format!("PowerShell HTTP 超时（>{timeout_secs}s）"));
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            Err(error) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(format!("PowerShell HTTP 等待失败：{error}"));
+            }
+        }
+    };
+
+    let stdout = stdout_reader
+        .and_then(|handle| handle.join().ok())
+        .unwrap_or_default();
+    let stderr = stderr_reader
+        .and_then(|handle| handle.join().ok())
+        .unwrap_or_default();
+
+    if !status.success() {
+        let stderr = String::from_utf8_lossy(&stderr);
+        let stdout = String::from_utf8_lossy(&stdout);
         let detail = if !stderr.trim().is_empty() {
             stderr.trim()
         } else {
@@ -110,7 +197,27 @@ try {
             truncate_for_note(detail, 240)
         ));
     }
-    decode_response_envelope(&output.stdout)
+    decode_response_envelope(&stdout)
+}
+
+#[cfg(windows)]
+pub(crate) fn powershell_http_get_bytes(url: &str, timeout_secs: u64) -> Result<Vec<u8>, String> {
+    powershell_http_get_response(url, timeout_secs).map(|response| response.body)
+}
+
+#[cfg(windows)]
+pub(crate) fn powershell_http_get_response(
+    url: &str,
+    timeout_secs: u64,
+) -> Result<PowerShellHttpResponse, String> {
+    powershell_http_get_response_internal(
+        url,
+        timeout_secs,
+        "Mozilla/5.0 GuXuanYou/0.3 financial",
+        "",
+        "*/*",
+        true,
+    )
 }
 
 #[cfg(not(windows))]
@@ -144,91 +251,31 @@ pub(crate) fn powershell_http_get_response_with_headers(
     user_agent: &str,
     referer: &str,
 ) -> Result<PowerShellHttpResponse, String> {
-    let timeout_ms = timeout_secs.saturating_mul(1000).max(1000).to_string();
-    let script = r#"& {
-$ErrorActionPreference = 'Stop'
-$ProgressPreference = 'SilentlyContinue'
-[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
-$OutputEncoding = [Console]::OutputEncoding
-$u = $env:GP_HTTP_URL
-$timeoutMs = [int]$env:GP_HTTP_TIMEOUT_MS
-$maxBytes = [long]$env:GP_HTTP_MAX_BYTES
-$ua = $env:GP_HTTP_UA
-$referer = $env:GP_HTTP_REFERER
-[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
-$request = [System.Net.WebRequest]::Create($u)
-$request.Method = 'GET'
-$request.Timeout = $timeoutMs
-$request.ReadWriteTimeout = $timeoutMs
-if ($request -is [System.Net.HttpWebRequest]) {
-  $request.UserAgent = $ua
-  $request.Accept = 'text/html,application/json,text/plain,*/*'
-  if ($referer) { $request.Referer = $referer }
-  $request.AutomaticDecompression = [Net.DecompressionMethods]::GZip -bor [Net.DecompressionMethods]::Deflate
+    powershell_http_get_response_internal(
+        url,
+        timeout_secs,
+        user_agent,
+        referer,
+        "text/html,application/json,text/plain,*/*",
+        true,
+    )
 }
-$response = $request.GetResponse()
-try {
-  if ($response.ContentLength -gt $maxBytes) { throw 'PowerShell HTTP 响应超过读取上限' }
-  $stream = $response.GetResponseStream()
-  $memory = New-Object System.IO.MemoryStream
-  $buffer = New-Object byte[] 65536
-  while (($read = $stream.Read($buffer, 0, $buffer.Length)) -gt 0) {
-    if ($read -gt ($maxBytes - $memory.Length)) { throw 'PowerShell HTTP 响应超过读取上限' }
-    $memory.Write($buffer, 0, $read)
-  }
-  $contentType = $response.ContentType
-  if ([string]::IsNullOrWhiteSpace($contentType)) { $contentType = $null }
-  $envelope = [ordered]@{
-    body = [Convert]::ToBase64String($memory.ToArray())
-    content_type = $contentType
-  }
-  $json = ConvertTo-Json -InputObject $envelope -Compress
-  [Convert]::ToBase64String([System.Text.Encoding]::UTF8.GetBytes($json))
-} finally {
-  if ($stream) { $stream.Dispose() }
-  if ($memory) { $memory.Dispose() }
-  if ($response) { $response.Dispose() }
-}
-}"#;
-    let mut command = Command::new("powershell.exe");
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        command.creation_flags(0x08000000);
-    }
-    let output = command
-        .env("GP_HTTP_URL", url)
-        .env("GP_HTTP_TIMEOUT_MS", timeout_ms.as_str())
-        .env(
-            "GP_HTTP_MAX_BYTES",
-            super::PUBLIC_HTTP_MAX_RESPONSE_BYTES.to_string(),
-        )
-        .env("GP_HTTP_UA", user_agent)
-        .env("GP_HTTP_REFERER", referer)
-        .args([
-            "-NoLogo",
-            "-NoProfile",
-            "-ExecutionPolicy",
-            "Bypass",
-            "-Command",
-            script,
-        ])
-        .output()
-        .map_err(|error| format!("PowerShell HTTP 启动失败：{error}"))?;
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        let detail = if !stderr.trim().is_empty() {
-            stderr.trim()
-        } else {
-            stdout.trim()
-        };
-        return Err(format!(
-            "PowerShell HTTP 失败：{}",
-            truncate_for_note(detail, 240)
-        ));
-    }
-    decode_response_envelope(&output.stdout)
+
+#[cfg(windows)]
+pub(crate) fn powershell_http_get_response_with_headers_no_redirect(
+    url: &str,
+    timeout_secs: u64,
+    user_agent: &str,
+    referer: &str,
+) -> Result<PowerShellHttpResponse, String> {
+    powershell_http_get_response_internal(
+        url,
+        timeout_secs,
+        user_agent,
+        referer,
+        "text/html,application/json,text/plain,*/*",
+        false,
+    )
 }
 
 #[cfg(not(windows))]
@@ -243,6 +290,16 @@ pub(crate) fn powershell_http_get_bytes_with_headers(
 
 #[cfg(not(windows))]
 pub(crate) fn powershell_http_get_response_with_headers(
+    _url: &str,
+    _timeout_secs: u64,
+    _user_agent: &str,
+    _referer: &str,
+) -> Result<PowerShellHttpResponse, String> {
+    Err("PowerShell HTTP fallback only runs on Windows".to_string())
+}
+
+#[cfg(not(windows))]
+pub(crate) fn powershell_http_get_response_with_headers_no_redirect(
     _url: &str,
     _timeout_secs: u64,
     _user_agent: &str,
@@ -511,5 +568,48 @@ pub(super) mod response_limit_tests {
         let headers = requests[0].to_ascii_lowercase();
         assert!(headers.contains("user-agent: backend-audit"));
         assert!(headers.contains("referer: https://example.invalid/"));
+    }
+
+    #[test]
+    fn powershell_rejects_non_http_schemes() {
+        let file_err = powershell_http_get_response("file:///C:/Windows/win.ini", 2)
+            .expect_err("file:// scheme must be rejected before spawning PowerShell");
+        assert!(file_err.contains("http/https"), "unexpected error: {file_err}");
+        let ftp_err = powershell_http_get_response_with_headers(
+            "ftp://example.com/resource.txt",
+            2,
+            "backend-audit",
+            "",
+        )
+        .expect_err("ftp:// scheme must be rejected");
+        assert!(ftp_err.contains("http/https"), "unexpected error: {ftp_err}");
+    }
+
+    #[test]
+    fn powershell_no_redirect_blocks_302_target() {
+        let target = serve(vec![declared_response(b"secret-internal", "")]);
+        let stub = "<html><body>302 Found - Moved Temporarily</body></html>";
+        let redirect_body = format!(
+            "HTTP/1.1 302 Found\r\nLocation: {}\r\nContent-Type: text/html; charset=UTF-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            target.url,
+            stub.len(),
+            stub
+        )
+        .into_bytes();
+        let redirector = serve(vec![redirect_body]);
+        let result = powershell_http_get_response_with_headers_no_redirect(
+            &redirector.url,
+            4,
+            "backend-audit",
+            "",
+        );
+        assert!(
+            result.is_err(),
+            "no-redirect PowerShell mode must reject non-empty 302 redirect responses: {result:?}"
+        );
+        assert!(
+            target.requests.lock().unwrap().is_empty(),
+            "no-redirect PowerShell mode must never follow a 302 redirect"
+        );
     }
 }

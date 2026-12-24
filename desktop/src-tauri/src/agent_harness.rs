@@ -1400,9 +1400,15 @@ pub(crate) fn is_loopback_or_private_network_host(host: Option<&str>) -> bool {
     let Some(host) = host else {
         return false;
     };
-    host.eq_ignore_ascii_case("localhost")
-        || host.ends_with(".localhost")
-        || host.parse::<IpAddr>().is_ok_and(|address| match address {
+    let bare = host
+        .trim()
+        .strip_prefix('[')
+        .and_then(|value| value.strip_suffix(']'))
+        .unwrap_or(host.trim())
+        .trim_end_matches('.');
+    bare.eq_ignore_ascii_case("localhost")
+        || bare.to_ascii_lowercase().ends_with(".localhost")
+        || bare.parse::<IpAddr>().is_ok_and(|address| match address {
             IpAddr::V4(address) => {
                 address.is_loopback() || address.is_private() || address.is_link_local()
             }
@@ -1410,6 +1416,12 @@ pub(crate) fn is_loopback_or_private_network_host(host: Option<&str>) -> bool {
                 address.is_loopback()
                     || address.is_unique_local()
                     || address.is_unicast_link_local()
+                    || address.to_ipv4_mapped().is_some_and(|mapped| {
+                        mapped.is_loopback() || mapped.is_private() || mapped.is_link_local()
+                    })
+                    || address.to_ipv4().is_some_and(|mapped| {
+                        mapped.is_loopback() || mapped.is_private() || mapped.is_link_local()
+                    })
             }
         })
 }

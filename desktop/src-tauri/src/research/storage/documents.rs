@@ -48,6 +48,7 @@ impl ResearchStore {
             .map_err(|error| format!("failed to start research import: {error}"))?;
         let imported_at = epoch_millis();
         let mut chunk_count = 0usize;
+        let mut mutated = false;
 
         for (document_index, document) in documents.iter().enumerate() {
             let mut document_id = string_field(document, "document_id")
@@ -93,8 +94,9 @@ impl ResearchStore {
             let content_hash = sha256_hex(content.as_bytes());
             // Revocation applies to the logical source, including versions retained
             // for saved citations. Public cache refreshes still respect user consent.
+            let mut revoked_permission = false;
             if !remote_export_allowed {
-                transaction
+                let revoked = transaction
                     .execute(
                         "UPDATE documents SET remote_export_allowed=0, updated_at_epoch_ms=?3
                      WHERE (id=?1 OR substr(id,1,length(?1)+10)=?1 || ':revision:')
@@ -104,6 +106,7 @@ impl ResearchStore {
                     .map_err(|error| {
                         format!("failed to revoke retained source permission: {error}")
                     })?;
+                revoked_permission = revoked > 0;
             }
             let existing_document = transaction
                 .query_row(
@@ -119,15 +122,40 @@ impl ResearchStore {
                     document_id = format!("{document_id}:revision:{revision}");
                 }
             }
-            let content_unchanged = transaction
+            let target_document_state = transaction
                 .query_row(
-                    "SELECT content_hash FROM documents WHERE id = ?1",
+                    "SELECT content_hash, user_imported, remote_export_allowed, pinned FROM documents WHERE id = ?1",
                     params![document_id],
-                    |row| row.get::<_, String>(0),
+                    |row| {
+                        Ok((
+                            row.get::<_, String>(0)?,
+                            row.get::<_, bool>(1)?,
+                            row.get::<_, bool>(2)?,
+                            row.get::<_, bool>(3)?,
+                        ))
+                    },
                 )
                 .optional()
-                .map_err(|error| format!("failed to inspect existing document: {error}"))?
-                .as_deref()
+                .map_err(|error| format!("failed to inspect existing document: {error}"))?;
+            let existing_flags_unchanged = target_document_state.as_ref().is_some_and(
+                |(_, old_user_imported, old_remote_allowed, old_pinned)| {
+                    let effective_user_imported = *old_user_imported || user_imported;
+                    let effective_remote_allowed = if user_imported {
+                        remote_export_allowed
+                    } else if *old_user_imported {
+                        *old_remote_allowed
+                    } else {
+                        remote_export_allowed
+                    };
+                    let effective_pinned = *old_pinned || bool_field(document, "pinned");
+                    effective_user_imported == *old_user_imported
+                        && effective_remote_allowed == *old_remote_allowed
+                        && effective_pinned == *old_pinned
+                },
+            );
+            let content_unchanged = target_document_state
+                .as_ref()
+                .map(|(hash, _, _, _)| hash.as_str())
                 == Some(content_hash.as_str());
             let derived_metadata_unchanged = content_unchanged
                 && transaction
@@ -214,8 +242,12 @@ impl ResearchStore {
                 .map_err(|error| format!("failed to store research document: {error}"))?;
 
             if derived_metadata_unchanged {
+                if revoked_permission || !existing_flags_unchanged {
+                    mutated = true;
+                }
                 continue;
             }
+            mutated = true;
 
             if content_unchanged {
                 refresh_unchanged_document_metadata(
@@ -224,6 +256,7 @@ impl ResearchStore {
                     &title,
                     page_number,
                     &stock_codes_json,
+                    &entities,
                     &entities_json,
                     &relation_types_json,
                     &sentiment,
@@ -236,7 +269,6 @@ impl ResearchStore {
                     &metadata_json,
                     imported_at,
                 )?;
-                invalidate_vector_cache(&self.path);
                 continue;
             }
 
@@ -344,7 +376,7 @@ impl ResearchStore {
         transaction
             .commit()
             .map_err(|error| format!("failed to commit research import: {error}"))?;
-        if !documents.is_empty() || retention["removed_chunks"].as_u64().unwrap_or(0) > 0 {
+        if mutated || retention["removed_chunks"].as_u64().unwrap_or(0) > 0 {
             invalidate_vector_cache(&self.path);
         }
         Ok(json!({
@@ -750,10 +782,11 @@ fn prune_retention_transaction(
         let mut statement = transaction
             .prepare(
                 "SELECT id FROM documents
-                 WHERE source_tier IN ('news', 'community')
+                 WHERE source_tier IN ('news', 'news_media', 'community')
                    AND user_imported = 0 AND pinned = 0 AND cited_count = 0
                    AND published_at IS NOT NULL
-                   AND datetime(published_at) < datetime('now', '-365 days')",
+                   AND research_timestamp_utc(published_at) IS NOT NULL
+                   AND substr(research_timestamp_utc(published_at), 1, 19) < datetime('now', '-365 days')",
             )
             .map_err(|error| format!("failed to prepare retention candidates: {error}"))?;
         let rows = statement
@@ -777,7 +810,7 @@ fn prune_retention_transaction(
             let mut statement = transaction
                 .prepare(
                     "SELECT id FROM documents
-                     WHERE source_tier IN ('news', 'community', 'research_report')
+                     WHERE source_tier IN ('news', 'news_media', 'community', 'research_report')
                        AND user_imported = 0 AND pinned = 0 AND cited_count = 0
                      ORDER BY COALESCE(published_at, ''), imported_at_epoch_ms, id",
                 )
@@ -820,6 +853,7 @@ fn refresh_unchanged_document_metadata(
     title: &str,
     page_number: Option<u32>,
     stock_codes_json: &str,
+    entities: &[String],
     entities_json: &str,
     relation_types_json: &str,
     sentiment: &str,
@@ -903,6 +937,7 @@ fn refresh_unchanged_document_metadata(
             ],
         )
         .map_err(|error| format!("failed to refresh unchanged research chunks: {error}"))?;
+    let entity_terms = tokenize_for_fts(&entities.join(" "));
     for (chunk_id, chunk_content) in chunk_rows {
         transaction
             .execute(
@@ -911,7 +946,7 @@ fn refresh_unchanged_document_metadata(
                 params![
                     chunk_id,
                     tokenize_for_fts(title),
-                    tokenize_for_fts(entities_json),
+                    &entity_terms,
                     tokenize_for_fts(&chunk_content)
                 ],
             )
@@ -1019,27 +1054,6 @@ pub(in crate::research) fn metadata_epoch_millis(metadata: &Value, key: &str) ->
         .get(key)
         .and_then(Value::as_i64)
         .filter(|time| *time > 0 && *time <= 8_640_000_000_000_000)
-}
-
-pub(in crate::research) fn metadata_string(raw: String, key: &str) -> Option<String> {
-    serde_json::from_str::<Value>(&raw).ok().and_then(|value| {
-        value
-            .get(key)
-            .and_then(Value::as_str)
-            .map(ToOwned::to_owned)
-    })
-}
-
-pub(in crate::research) fn metadata_strings(raw: String, key: &str) -> Option<Vec<String>> {
-    serde_json::from_str::<Value>(&raw).ok().and_then(|value| {
-        value.get(key).and_then(Value::as_array).map(|items| {
-            items
-                .iter()
-                .filter_map(Value::as_str)
-                .map(ToOwned::to_owned)
-                .collect()
-        })
-    })
 }
 
 pub(in crate::research) fn normalized_string_array(value: Option<&Value>) -> Vec<String> {

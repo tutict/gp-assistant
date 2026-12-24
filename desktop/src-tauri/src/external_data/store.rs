@@ -338,15 +338,31 @@ impl DataStore {
                 params![domain.as_str(), market.as_str()],
             )
             .map_err(|error| format!("replace external domain records: {error}"))?;
-        for row in &prepared {
-            transaction
-                .execute(
+        {
+            let mut insert = transaction
+                .prepare_cached(
                     "INSERT INTO records (
                         domain, market, entity_key, record_key, source_id, schema_version,
                         source_tier, fetched_at, observed_at, disclosed_at,
                         verification_status, quality_json, payload_json, payload_hash, updated_at_ms
-                     ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
-                    params![
+                     ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)
+                     ON CONFLICT(domain, market, entity_key, record_key, source_id) DO UPDATE SET
+                        schema_version=excluded.schema_version,
+                        source_tier=excluded.source_tier,
+                        fetched_at=excluded.fetched_at,
+                        observed_at=excluded.observed_at,
+                        disclosed_at=excluded.disclosed_at,
+                        verification_status=excluded.verification_status,
+                        quality_json=excluded.quality_json,
+                        payload_json=excluded.payload_json,
+                        payload_hash=excluded.payload_hash,
+                        updated_at_ms=excluded.updated_at_ms",
+                )
+                .map_err(|error| format!("prepare replacement external record: {error}"))?;
+            let updated_at = now_ms();
+            for row in &prepared {
+                insert
+                    .execute(params![
                         row.domain,
                         row.market,
                         row.entity_key,
@@ -361,15 +377,25 @@ impl DataStore {
                         row.quality_json,
                         row.payload_json,
                         row.payload_hash,
-                        now_ms(),
-                    ],
-                )
-                .map_err(|error| format!("write replacement external record: {error}"))?;
+                        updated_at,
+                    ])
+                    .map_err(|error| format!("write replacement external record: {error}"))?;
+            }
         }
+        let stored_count: i64 = transaction
+            .query_row(
+                "SELECT COUNT(*) FROM records WHERE domain=?1 AND market=?2",
+                params![domain.as_str(), market.as_str()],
+                |row| row.get(0),
+            )
+            .map_err(|error| format!("count replacement external records: {error}"))?;
         transaction
             .commit()
             .map_err(|error| format!("commit external domain replacement: {error}"))?;
-        Ok(prepared.len())
+        if market == Market::HongKong {
+            crate::runtime::bump_hk_research_sync_epoch();
+        }
+        Ok(usize::try_from(stored_count).unwrap_or(prepared.len()))
     }
 
     pub(crate) fn clear_domain(

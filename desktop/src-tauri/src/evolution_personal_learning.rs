@@ -51,6 +51,110 @@ pub(crate) fn is_loopback_url(raw: &str) -> bool {
         .is_some_and(|url| is_loopback_host(url.host_str()))
 }
 
+fn token_targets_private_endpoint(token: &str) -> bool {
+    let trimmed = token.trim_matches(|ch: char| {
+        matches!(
+            ch,
+            '"' | '\'' | '(' | ')' | '[' | ']' | '{' | '}' | ',' | ';' | '。' | '，' | '：'
+        )
+    });
+    if let Ok(url) = reqwest::Url::parse(trimmed) {
+        if is_private_or_local_hostname(url.host_str()) {
+            return true;
+        }
+    }
+    let after_scheme = trimmed
+        .split_once("://")
+        .map(|(_, rest)| rest)
+        .unwrap_or(trimmed);
+    let authority = after_scheme.split(['/', '?', '#']).next().unwrap_or("");
+    let host_port = authority
+        .rsplit_once('@')
+        .map(|(_, host)| host)
+        .unwrap_or(authority);
+    let host_without_port = if host_port.starts_with('[') {
+        host_port
+            .split_once(']')
+            .map(|(inside, _)| &inside[1..])
+            .unwrap_or(host_port)
+    } else if host_port.matches(':').count() == 1 {
+        host_port
+            .split_once(':')
+            .map(|(host, _)| host)
+            .unwrap_or(host_port)
+    } else {
+        host_port
+    };
+    is_private_or_local_hostname(Some(host_without_port))
+}
+
+fn is_private_or_local_hostname(host: Option<&str>) -> bool {
+    let Some(host) = host else {
+        return false;
+    };
+    let lower = host
+        .trim()
+        .strip_prefix('[')
+        .and_then(|value| value.strip_suffix(']'))
+        .unwrap_or(host.trim())
+        .trim_end_matches('.')
+        .to_ascii_lowercase();
+    lower.ends_with(".local")
+        || lower.ends_with(".internal")
+        || lower.ends_with(".lan")
+        || crate::agent_harness::is_loopback_or_private_network_host(Some(lower.as_str()))
+}
+
+fn contains_secret_pattern(token: &str) -> bool {
+    let trimmed = token.trim_matches(|ch: char| {
+        matches!(
+            ch,
+            '"' | '\'' | '(' | ')' | '[' | ']' | '{' | '}' | ',' | ';' | '。' | '，'
+        )
+    });
+    let lower = trimmed.to_ascii_lowercase();
+    for prefix in ["sk-", "pk-", "ghp_", "xoxb-", "akia"] {
+        if let Some(pos) = lower.find(prefix) {
+            let suffix_len = trimmed[pos..].chars().take_while(|ch| {
+                ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_')
+            }).count();
+            if suffix_len >= 10 {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn redact_secret_kv_token(token: &str) -> Option<String> {
+    let lower = token.to_ascii_lowercase();
+    for key_hint in [
+        "api_key=",
+        "apikey=",
+        "token=",
+        "secret=",
+        "password=",
+        "api_key:",
+        "apikey:",
+        "token:",
+        "secret:",
+        "password:",
+        "\"api_key\":",
+        "\"token\":",
+        "\"secret\":",
+        "\"password\":",
+    ] {
+        if let Some(pos) = lower.find(key_hint) {
+            let split_at = pos + key_hint.len();
+            if token.is_char_boundary(split_at) {
+                return Some(format!("{}[REDACTED]", &token[..split_at]));
+            }
+            return Some("[REDACTED]".to_string());
+        }
+    }
+    None
+}
+
 fn redact_learning_text(raw: &str, max_chars: usize) -> String {
     let mut text = crate::agent_harness::redact_persisted_question(raw, None);
     // Strip common API key / bearer token / secret assignment patterns even when no current llm_value is supplied.
@@ -68,24 +172,11 @@ fn redact_learning_text(raw: &str, max_chars: usize) -> String {
             redact_next = true;
             continue;
         }
-        let is_key_prefix = (lower.starts_with("sk-")
-            || lower.starts_with("pk-")
-            || lower.starts_with("ghp_")
-            || lower.starts_with("xoxb-")
-            || lower.starts_with("akia"))
-            && token.len() >= 10;
-        let is_secret_kv = ["api_key=", "apikey=", "token=", "secret=", "password=", "api_key:", "token:", "secret:", "password:"]
-            .iter()
-            .any(|prefix| lower.starts_with(prefix));
-        if is_key_prefix {
+        if let Some(redacted_kv) = redact_secret_kv_token(token) {
+            cleaned_tokens.push(redacted_kv);
+        } else if contains_secret_pattern(token) {
             cleaned_tokens.push("[REDACTED]".to_string());
-        } else if is_secret_kv {
-            if let Some(pos) = token.find(['=', ':']) {
-                cleaned_tokens.push(format!("{}=[REDACTED]", &token[..pos]));
-            } else {
-                cleaned_tokens.push("[REDACTED]".to_string());
-            }
-        } else if lower.contains("127.0.0.1") || lower.contains("localhost:") || lower.contains("192.168.") || lower.contains("10.") && lower.contains("http") {
+        } else if token_targets_private_endpoint(token) {
             cleaned_tokens.push("[PRIVATE_ENDPOINT]".to_string());
         } else {
             cleaned_tokens.push(token.to_string());
@@ -1287,5 +1378,19 @@ mod tests {
             .apply_personal_learning_version_action("user-a", &v2, "resume")
             .is_err());
         let _ = std::fs::remove_file(p);
+    }
+
+    #[test]
+    fn redact_learning_text_strips_ipv6_rfc1918_and_portless_localhost() {
+        let raw = "调用 http://localhost/v1/chat 与 http://172.20.1.5:8000/api 以及 http://[::1]:11434/api user:pass@192.168.1.10:8080 llm.internal:8000 密钥：sk-secretkey123456 \"api_key\":\"sk-jsonkey999999\" OPENAI_API_KEY=sk-envkey888888";
+        let redacted = redact_learning_text(raw, 400);
+        assert!(!redacted.contains("localhost"), "portless localhost leaked: {redacted}");
+        assert!(!redacted.contains("172.20.1.5"), "172.16-31 private IP leaked: {redacted}");
+        assert!(!redacted.contains("::1"), "IPv6 loopback leaked: {redacted}");
+        assert!(!redacted.contains("192.168.1.10"), "credentialed private IP leaked: {redacted}");
+        assert!(!redacted.contains("llm.internal"), ".internal hostname leaked: {redacted}");
+        assert!(!redacted.contains("sk-secretkey123456"), "CJK-prefixed key leaked: {redacted}");
+        assert!(!redacted.contains("sk-jsonkey999999"), "JSON api_key leaked: {redacted}");
+        assert!(!redacted.contains("sk-envkey888888"), "env API_KEY leaked: {redacted}");
     }
 }

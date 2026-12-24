@@ -228,7 +228,7 @@ pub(crate) fn read_mobile_market_data_record(
                 let version = external_market_data_cache_version(
                     &external_path,
                     &path,
-                    Some(&source_checksum_sha256),
+                    (!source_checksum_sha256.is_empty()).then_some(source_checksum_sha256.as_str()),
                 );
                 let external_bytes = version
                     .as_ref()

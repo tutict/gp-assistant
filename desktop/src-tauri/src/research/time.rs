@@ -8,18 +8,31 @@ pub(in crate::research) fn normalized_research_timestamp(
     value: &str,
     end_of_date: bool,
 ) -> Option<String> {
-    let timestamp = if value.len() == 10 {
-        let date = chrono::NaiveDate::parse_from_str(value, "%Y-%m-%d").ok()?;
+    let trimmed = value.trim();
+    let timestamp = if trimmed.len() == 10 {
+        let date = chrono::NaiveDate::parse_from_str(trimmed, "%Y-%m-%d").ok()?;
         if end_of_date {
             date.and_hms_nano_opt(23, 59, 59, 999_999_999)?
         } else {
             date.and_hms_opt(0, 0, 0)?
         }
-    } else if let Ok(timestamp) = chrono::DateTime::parse_from_rfc3339(value) {
+    } else if let Ok(timestamp) = chrono::DateTime::parse_from_rfc3339(trimmed) {
         timestamp.naive_utc()
+    } else if let Ok(timestamp) = chrono::DateTime::parse_from_rfc2822(trimmed) {
+        timestamp.naive_utc()
+    } else if let Ok(timestamp) = chrono::DateTime::parse_from_str(trimmed, "%Y-%m-%d %H:%M:%S%.f%:z")
+        .or_else(|_| chrono::DateTime::parse_from_str(trimmed, "%Y-%m-%d %H:%M:%S%:z"))
+        .or_else(|_| chrono::DateTime::parse_from_str(trimmed, "%Y-%m-%d %H:%M:%S%.f%z"))
+        .or_else(|_| chrono::DateTime::parse_from_str(trimmed, "%Y-%m-%d %H:%M:%S%z"))
+    {
+        timestamp.naive_utc()
+    } else if let Some(utc_body) = trimmed.strip_suffix('Z').or_else(|| trimmed.strip_suffix('z')) {
+        chrono::NaiveDateTime::parse_from_str(utc_body, "%Y-%m-%dT%H:%M:%S%.f")
+            .or_else(|_| chrono::NaiveDateTime::parse_from_str(utc_body, "%Y-%m-%d %H:%M:%S%.f"))
+            .ok()?
     } else {
-        chrono::NaiveDateTime::parse_from_str(value, "%Y-%m-%dT%H:%M:%S%.f")
-            .or_else(|_| chrono::NaiveDateTime::parse_from_str(value, "%Y-%m-%d %H:%M:%S%.f"))
+        chrono::NaiveDateTime::parse_from_str(trimmed, "%Y-%m-%dT%H:%M:%S%.f")
+            .or_else(|_| chrono::NaiveDateTime::parse_from_str(trimmed, "%Y-%m-%d %H:%M:%S%.f"))
             .ok()?
     };
     Some(timestamp.format("%Y-%m-%d %H:%M:%S%.9f").to_string())
@@ -28,12 +41,24 @@ pub(in crate::research) fn normalized_research_timestamp(
 pub(crate) fn normalize_research_as_of(value: Option<&Value>) -> Result<Option<String>, String> {
     let value = match value {
         None | Some(Value::Null) => return Ok(None),
-        Some(Value::String(value)) if value.trim().is_empty() => {
-            return Err("as_of cannot be empty".to_string())
+        Some(Value::String(value)) => {
+            let trimmed = value.trim();
+            if trimmed.is_empty() {
+                return Err("as_of cannot be empty".to_string());
+            }
+            if trimmed.len() > 40 {
+                return Err("as_of must be an ISO 8601 date or timestamp".to_string());
+            }
+            trimmed
         }
-        Some(Value::String(value)) if value.len() <= 40 => value.trim(),
         Some(_) => return Err("as_of must be an ISO 8601 date or timestamp".to_string()),
     };
+    if value.len() < 10
+        || !value.as_bytes()[..4].iter().all(u8::is_ascii_digit)
+        || value.as_bytes().get(4) != Some(&b'-')
+    {
+        return Err("as_of must be a valid ISO 8601 date or timestamp".to_string());
+    }
     normalized_research_timestamp(value, true)
         .map(Some)
         .ok_or_else(|| "as_of must be a valid ISO 8601 date or timestamp".to_string())

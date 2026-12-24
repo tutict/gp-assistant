@@ -4,9 +4,12 @@ use serde_json::{json, Value};
 use std::{
     collections::{HashMap, HashSet},
     future::Future,
-    sync::OnceLock,
+    sync::{Mutex, OnceLock},
     time::Duration,
 };
+
+const UNAVAILABLE_RETRY_COOLDOWN_MS: u64 = 6 * 60 * 60 * 1000;
+const MAX_ARTICLE_SUMMARY_CLIENTS: usize = 8;
 
 pub(super) const FIELDS: [&str; 4] = [
     "article_summary",
@@ -33,7 +36,6 @@ pub(super) fn allowed_url(raw: &str) -> bool {
 }
 
 pub(super) fn extract(html: &str, title: &str) -> Option<String> {
-    static WORDS: OnceLock<jieba_rs::Jieba> = OnceLock::new();
     let document = Html::parse_document(html);
     let paragraphs = Selector::parse("p").ok()?;
     let mut candidates = Vec::new();
@@ -64,8 +66,7 @@ pub(super) fn extract(html: &str, title: &str) -> Option<String> {
         );
     }
     let mut seen = HashSet::new();
-    let keywords = WORDS
-        .get_or_init(jieba_rs::Jieba::new)
+    let keywords = crate::runtime::shared_jieba()
         .cut(title, false)
         .into_iter()
         .map(|token| token.word)
@@ -133,11 +134,25 @@ pub(super) fn merge_fields(target: &mut Value, fresh: &Value) {
     }
 }
 
-pub(super) async fn enrich(
+fn cached_article_summary_client(
     network_payload: Option<&Value>,
-    items: &mut [Value],
-    cached: &[Value],
-) -> Result<usize, String> {
+) -> Result<reqwest::Client, String> {
+    static CLIENTS: OnceLock<Mutex<HashMap<(bool, Option<String>), reqwest::Client>>> =
+        OnceLock::new();
+    let has_network_proxy_settings = network_payload
+        .and_then(|payload| payload.get("network_proxy_mode"))
+        .is_some();
+    if has_network_proxy_settings {
+        crate::network::proxy::validate_network_proxy_settings(network_payload)?;
+    }
+    let proxy = crate::network::proxy::proxy_from_payload(network_payload);
+    let cache_key = (has_network_proxy_settings, proxy);
+    let cache = CLIENTS.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Ok(guard) = cache.lock() {
+        if let Some(existing) = guard.get(&cache_key) {
+            return Ok(existing.clone());
+        }
+    }
     let default_redirects = reqwest::redirect::Policy::default();
     let client = crate::network::http::build_http_client_with_redirect_policy(
         "Mozilla/5.0 GuXuanYou/0.4 article-summary",
@@ -151,6 +166,36 @@ pub(super) async fn enrich(
             }
         }),
     )?;
+    if let Ok(mut guard) = cache.lock() {
+        if !guard.contains_key(&cache_key) && guard.len() >= MAX_ARTICLE_SUMMARY_CLIENTS {
+            if let Some(evict) = guard.keys().next().cloned() {
+                guard.remove(&evict);
+            }
+        }
+        guard.insert(cache_key, client.clone());
+    }
+    Ok(client)
+}
+
+fn recently_unavailable(item: &Value, now_ms: u64) -> bool {
+    let status = item
+        .get("article_summary_status")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    if status != "unavailable" {
+        return false;
+    }
+    item.get("article_summary_fetched_at_epoch_ms")
+        .and_then(Value::as_u64)
+        .is_some_and(|fetched_at| now_ms.saturating_sub(fetched_at) < UNAVAILABLE_RETRY_COOLDOWN_MS)
+}
+
+pub(super) async fn enrich(
+    network_payload: Option<&Value>,
+    items: &mut [Value],
+    cached: &[Value],
+) -> Result<usize, String> {
+    let client = cached_article_summary_client(network_payload)?;
     let client = &client;
     let priority_urls = network_payload
         .and_then(|payload| payload.get("summary_priority_urls"))
@@ -172,6 +217,11 @@ pub(super) async fn enrich(
             if !response.status().is_success() || !allowed_url(response.url().as_str()) {
                 return Err("article is unavailable".into());
             }
+            let content_type = response
+                .headers()
+                .get(reqwest::header::CONTENT_TYPE)
+                .and_then(|value| value.to_str().ok())
+                .map(str::to_owned);
             let mut bytes = Vec::new();
             let mut body = response.bytes_stream();
             while let Some(chunk) = body.next().await {
@@ -181,7 +231,7 @@ pub(super) async fn enrich(
                 }
                 bytes.extend_from_slice(&chunk);
             }
-            Ok(super::decode_http_text(&bytes))
+            Ok(super::decode_news_http_text(&bytes, content_type.as_deref()))
         })
         .await,
     )
@@ -197,16 +247,38 @@ where
     F: Fn(String) -> Fut,
     Fut: Future<Output = Result<String, String>>,
 {
-    let cache = cached
+    let cache_by_id = cached
         .iter()
         .filter_map(|item| Some((item.get("id")?.as_str()?, item)))
         .collect::<HashMap<_, _>>();
-    let mut pending = Vec::new();
+    let cache_by_url = cached
+        .iter()
+        .filter_map(|item| {
+            let url = item.get("url")?.as_str()?.trim();
+            (!url.is_empty() && (has_summary(item) || item.get("article_summary_status").is_some()))
+                .then_some((url, item))
+        })
+        .collect::<HashMap<_, _>>();
+    let priority = priority_urls
+        .iter()
+        .enumerate()
+        .map(|(rank, url)| (url.as_str(), rank))
+        .collect::<HashMap<_, _>>();
+    let now_ms = super::epoch_millis().min(u128::from(u64::MAX)) as u64;
+
+    let mut pending_by_url = HashMap::<String, usize>::new();
+    let mut pending = Vec::<(Vec<usize>, String, String)>::new();
     for (index, item) in items.iter_mut().enumerate() {
         if let Some(old) = item
             .get("id")
             .and_then(Value::as_str)
-            .and_then(|id| cache.get(id))
+            .and_then(|id| cache_by_id.get(id))
+            .or_else(|| {
+                item.get("url")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .and_then(|url| cache_by_url.get(url))
+            })
         {
             merge_fields(item, old);
         }
@@ -218,46 +290,66 @@ where
             .get("summary")
             .and_then(Value::as_str)
             .unwrap_or_default();
-        let url = item.get("url").and_then(Value::as_str).unwrap_or_default();
-        if has_summary(item) || raw_summary.trim() != title.trim() || !allowed_url(url) {
+        let url = item
+            .get("url")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .trim();
+        let is_prioritized = priority.contains_key(url);
+        if has_summary(item)
+            || raw_summary.trim() != title.trim()
+            || !allowed_url(url)
+            || (!is_prioritized && recently_unavailable(item, now_ms))
+        {
             continue;
         }
-        pending.push((index, url.to_owned(), title.to_owned()));
+        if let Some(group_index) = pending_by_url.get(url).copied() {
+            pending[group_index].0.push(index);
+        } else {
+            pending_by_url.insert(url.to_owned(), pending.len());
+            pending.push((vec![index], url.to_owned(), title.to_owned()));
+        }
     }
-    let priority = priority_urls
-        .iter()
-        .enumerate()
-        .map(|(rank, url)| (url.as_str(), rank))
-        .collect::<HashMap<_, _>>();
     pending.sort_by_key(|(_, url, _)| priority.get(url.as_str()).copied().unwrap_or(usize::MAX));
     pending.truncate(80);
-    let work = stream::iter(pending.into_iter().map(|(index, url, title)| {
+    let work = stream::iter(pending.into_iter().map(|(indices, url, title)| {
         let task = fetch(url.clone());
         async move {
-            let summary = tokio::time::timeout(Duration::from_secs(6), task)
+            let html = tokio::time::timeout(Duration::from_secs(6), task)
                 .await
                 .ok()
-                .and_then(Result::ok)
-                .and_then(|html| extract(&html, &title));
-            (index, url, summary)
+                .and_then(Result::ok);
+            let summary = match html {
+                Some(html) => crate::runtime::run_cpu_bound("article summary extract", move || {
+                    extract(&html, &title)
+                })
+                .await
+                .ok()
+                .flatten(),
+                None => None,
+            };
+            (indices, url, summary)
         }
     }))
     .buffer_unordered(4);
     futures::pin_mut!(work);
     let deadline = tokio::time::Instant::now() + Duration::from_secs(25);
     let mut enriched = 0;
-    while let Ok(Some((index, url, summary))) = tokio::time::timeout_at(deadline, work.next()).await
+    while let Ok(Some((indices, url, summary))) = tokio::time::timeout_at(deadline, work.next()).await
     {
-        items[index]["article_summary_status"] = json!(if summary.is_some() {
-            "available"
-        } else {
-            "unavailable"
-        });
-        items[index]["article_summary_url"] = json!(url);
-        items[index]["article_summary_fetched_at_epoch_ms"] = json!(super::epoch_millis());
-        if let Some(summary) = summary {
-            items[index]["article_summary"] = json!(summary);
-            enriched += 1;
+        let fetched_at = super::epoch_millis();
+        for index in indices {
+            items[index]["article_summary_status"] = json!(if summary.is_some() {
+                "available"
+            } else {
+                "unavailable"
+            });
+            items[index]["article_summary_url"] = json!(url);
+            items[index]["article_summary_fetched_at_epoch_ms"] = json!(fetched_at);
+            if let Some(summary_text) = summary.as_ref() {
+                items[index]["article_summary"] = json!(summary_text);
+                enriched += 1;
+            }
         }
     }
     enriched
@@ -470,6 +562,61 @@ mod tests {
         );
         assert_eq!(items[0]["title"], "腾讯招聘");
         assert_eq!(items[0]["article_summary_status"], "unavailable");
+    }
+
+    #[tokio::test]
+    async fn article_summary_skips_recently_unavailable_url_unless_prioritized() {
+        let now = super::super::epoch_millis().min(u128::from(u64::MAX)) as u64;
+        let cached = vec![json!({
+            "id": "cached-id",
+            "title": "腾讯招聘",
+            "summary": "腾讯招聘",
+            "url": "https://t.cj.sina.cn/articles/view/cooldown-1",
+            "article_summary_status": "unavailable",
+            "article_summary_fetched_at_epoch_ms": now.saturating_sub(60_000)
+        })];
+        let mut items = vec![json!({
+            "id": "new-id-same-url",
+            "title": "腾讯招聘",
+            "summary": "腾讯招聘",
+            "url": "https://t.cj.sina.cn/articles/view/cooldown-1"
+        })];
+        let fetched = enrich_with(&mut items, &cached, &[], |_| async {
+            panic!("recently unavailable URL should be skipped during cooldown")
+        })
+        .await;
+        assert_eq!(fetched, 0);
+        assert_eq!(items[0]["article_summary_status"], "unavailable");
+
+        let priority = vec!["https://t.cj.sina.cn/articles/view/cooldown-1".to_string()];
+        let retried = enrich_with(&mut items, &cached, &priority, |_| async {
+            Ok("<div id=\"artibody\"><p>腾讯混元上线招聘，社招有60余个岗位。青云课题涵盖逾160个岗位。</p></div>".into())
+        })
+        .await;
+        assert_eq!(retried, 1);
+        assert_eq!(items[0]["article_summary_status"], "available");
+    }
+
+    #[tokio::test]
+    async fn article_summary_deduplicates_duplicate_urls_in_same_batch() {
+        let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let mut items = vec![
+            json!({"id":"a","title":"腾讯招聘","summary":"腾讯招聘","url":"https://t.cj.sina.cn/articles/view/dup-1"}),
+            json!({"id":"b","title":"腾讯招聘","summary":"腾讯招聘","url":"https://t.cj.sina.cn/articles/view/dup-1"}),
+        ];
+        let counter = calls.clone();
+        let enriched = enrich_with(&mut items, &[], &[], move |_| {
+            let counter = counter.clone();
+            async move {
+                counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                Ok("<div id=\"artibody\"><p>腾讯混元上线招聘，社招有60余个岗位。青云课题涵盖逾160个岗位。</p></div>".into())
+            }
+        })
+        .await;
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert_eq!(enriched, 2);
+        assert!(has_summary(&items[0]));
+        assert!(has_summary(&items[1]));
     }
 
     #[tokio::test]

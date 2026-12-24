@@ -5130,15 +5130,28 @@ fn write_hk_market_cache_inner(path: &Path, cache: &HkMarketCache) -> Result<(),
             hk_cache_domains().into_iter().collect()
         };
         if promoted.is_empty() {
-            return write_hk_market_cache_legacy(path, cache);
+            let written = write_hk_market_cache_legacy(path, cache);
+            if written.is_ok() {
+                crate::runtime::bump_hk_research_sync_epoch();
+            }
+            return written;
         }
         replace_hk_cache_domains_in_store(&mut store, cache, &promoted)?;
         if promoted.len() != hk_cache_domains().len() {
-            return write_hk_market_cache_legacy(path, cache);
+            let written = write_hk_market_cache_legacy(path, cache);
+            if written.is_ok() {
+                crate::runtime::bump_hk_research_sync_epoch();
+            }
+            return written;
         }
+        crate::runtime::bump_hk_research_sync_epoch();
         return Ok(());
     }
-    write_hk_market_cache_legacy(path, cache)
+    let written = write_hk_market_cache_legacy(path, cache);
+    if written.is_ok() {
+        crate::runtime::bump_hk_research_sync_epoch();
+    }
+    written
 }
 
 pub(crate) fn update_hk_market_cache<F, T>(

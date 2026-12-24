@@ -191,6 +191,43 @@ where
     future.await
 }
 
+static HK_RESEARCH_SYNC_EPOCH: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(1);
+
+pub(crate) fn hk_research_sync_epoch() -> u64 {
+    HK_RESEARCH_SYNC_EPOCH.load(std::sync::atomic::Ordering::Acquire)
+}
+
+pub(crate) fn bump_hk_research_sync_epoch() {
+    HK_RESEARCH_SYNC_EPOCH.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+}
+
+pub(crate) fn shared_jieba() -> &'static jieba_rs::Jieba {
+    static JIEBA: OnceLock<jieba_rs::Jieba> = OnceLock::new();
+    JIEBA.get_or_init(|| {
+        let mut jieba = jieba_rs::Jieba::new();
+        for word in [
+            "主力净流入",
+            "主力净占比",
+            "主力介入度",
+            "资产负债率",
+            "市盈率",
+            "净资产收益率",
+            "量化交易",
+            "龙虎榜",
+            "营业部",
+            "储能订单",
+            "业绩预告",
+            "回购",
+            "减持",
+            "增持",
+        ] {
+            jieba.add_word(word, None, None);
+        }
+        jieba
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

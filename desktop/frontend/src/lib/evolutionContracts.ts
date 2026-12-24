@@ -514,9 +514,64 @@ export function parseSentimentStrategySaveResponse(value: unknown): SentimentStr
   const item = record(value, "strategy save response");
   const status = stringValue(item.status, "strategy save status");
   if (status !== "active" && status !== "disabled") throw new Error(`Invalid strategy save status: ${status}`);
-  return {
+  const result: SentimentStrategySaveResponse = {
     strategy_id: stringValue(item.strategy_id, "strategy_id"),
     version: numberValue(item.version, "strategy version"),
     status,
+  };
+  if (typeof item.validation_id === "string" && item.validation_id.trim()) {
+    result.validation_id = item.validation_id.trim();
+  }
+  if (typeof item.validation_tier === "string" && item.validation_tier.trim()) {
+    result.validation_tier = item.validation_tier.trim();
+  }
+  if (typeof item.formal_scoring_eligible === "boolean") {
+    result.formal_scoring_eligible = item.formal_scoring_eligible;
+  }
+  return result;
+}
+
+export function parseSentimentStrategyValidationResponse(value: unknown): SentimentStrategyValidationResponse {
+  const item = record(value, "strategy validation response");
+  if (typeof item.passed !== "boolean") throw new Error("Expected strategy validation passed boolean");
+  if (typeof item.formal_scoring_eligible !== "boolean") throw new Error("Expected formal_scoring_eligible boolean");
+  const baseline = record(item.baseline, "strategy validation baseline");
+  const candidate = record(item.candidate, "strategy validation candidate");
+  return {
+    ...(item as unknown as SentimentStrategyValidationResponse),
+    validation_id: stringValue(item.validation_id, "validation_id"),
+    passed: item.passed,
+    formal_scoring_eligible: item.formal_scoring_eligible,
+    validation_tier: stringValue(item.validation_tier, "validation_tier"),
+    period: stringValue(item.period, "validation period"),
+    pit_notice: typeof item.pit_notice === "string" ? item.pit_notice : "",
+    baseline: {
+      ...(baseline as unknown as SentimentStrategyValidationResponse["baseline"]),
+      returned: numberValue(baseline.returned, "baseline returned"),
+    },
+    candidate: {
+      ...(candidate as unknown as SentimentStrategyValidationResponse["candidate"]),
+      returned: numberValue(candidate.returned, "candidate returned"),
+    },
+    criteria: parseCriteria(item.criteria) ?? {},
+    changes: Array.isArray(item.changes) ? (item.changes as SentimentStrategyChangeDto[]) : [],
+    gate_reasons: Array.isArray(item.gate_reasons) ? item.gate_reasons.map((entry) => String(entry)) : [],
+  };
+}
+
+export function parsePersonalLearningState(value: unknown): PersonalLearningStateDto {
+  const item = record(value, "personal learning state");
+  if (!item.settings || typeof item.settings !== "object") {
+    throw new Error("Expected personal learning settings object");
+  }
+  const samplesSummary = item.samples_summary ? record(item.samples_summary, "samples_summary") : null;
+  return {
+    ...(item as unknown as PersonalLearningStateDto),
+    user_scope_id: typeof item.user_scope_id === "string" ? item.user_scope_id : "local-default",
+    settings: parseEvolutionSettings(item.settings),
+    samples_summary: (samplesSummary ?? { total: 0, labeled: 0, positive: 0, negative: 0, correction: 0 }) as unknown as PersonalLearningStateDto["samples_summary"],
+    versions: Array.isArray(item.versions) ? (item.versions as PersonalLearningStateDto["versions"]) : [],
+    migrated_rules: Array.isArray(item.migrated_rules) ? (item.migrated_rules as PersonalLearningStateDto["migrated_rules"]) : [],
+    suppressed_kinds: Array.isArray(item.suppressed_kinds) ? item.suppressed_kinds.map((entry) => String(entry)) : [],
   };
 }

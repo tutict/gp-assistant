@@ -55,7 +55,7 @@ fn system_environment_proxy() -> Option<String> {
     .filter(|value| !value.is_empty())
 }
 
-pub(in crate::network) fn validate_network_proxy_settings(
+pub(crate) fn validate_network_proxy_settings(
     payload: Option<&Value>,
 ) -> Result<(), String> {
     let payload = payload.ok_or_else(|| "港股网络代理设置缺失".to_string())?;
