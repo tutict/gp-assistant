@@ -198,6 +198,54 @@ describe("AgentResultView", () => {
     expect(html).not.toMatch(/href="#[^"]+-E9"/);
   });
 
+  it("renders task_plan, unified [C#] citations, and stale/unavailable/local-only evidence states", () => {
+    const { html } = renderResult({
+      action: "news_rag",
+      reply: "主回答引用 [C1] 与 [E2]",
+      task_plan: {
+        task_type: "news_evidence",
+        market: "cn",
+        securities: ["600519.SH"],
+        time_range: { label: "截至 2026-09-30" },
+        required_tools: ["news_evidence"],
+        evidence_requirements: ["共享 ResearchStore 证据"],
+        uncertainties: ["需核验最新披露"],
+        needs_clarification: false,
+      },
+      evidence_status: {
+        status: "partial_unavailable",
+        reason: "部分引用已失效，请优先核验仍有效的一手来源。",
+      },
+      evidence_summary: [
+        {
+          id: "E1",
+          citation_id: "C1",
+          title: "政策公告",
+          source_tier: "policy_official",
+          data_status: "stale",
+          remote_export_allowed: false,
+        },
+        {
+          id: "E2",
+          citation_id: "C2",
+          title: "已失效摘录",
+          source_tier: "research_report",
+          unavailable: true,
+        },
+      ],
+    });
+    expect(html).toContain("任务计划 · 研究证据检索");
+    expect(html).toContain("600519.SH");
+    expect(html).toContain("截至 2026-09-30");
+    expect(html).toContain("证据状态：部分引用失效");
+    expect(html).toContain("政策/监管");
+    expect(html).toContain("数据偏旧");
+    expect(html).toContain("仅本地可见");
+    expect(html).toContain("原证据失效");
+    expect(html).toMatch(/aria-label="查看证据 C1"/);
+    expect(html).toMatch(/aria-label="查看证据 E2"/);
+  });
+
   it("opens the actual evidence source through the existing external URL action", async () => {
     const url = "https://www.hkexnews.hk/listedco/listconews/sehk/2026/1109/tencent.pdf";
     const result = { evidence_summary: [{ title: "腾讯公告", source: "HKEXnews", summary: "公告摘要", url }] };

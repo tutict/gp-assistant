@@ -3,10 +3,11 @@ import { memo, type ReactNode } from "react";
 export interface AgentCitations {
   prefix: string;
   ids: ReadonlySet<string>;
+  aliasToId?: ReadonlyMap<string, string>;
 }
 
 // Single asterisks in formulas and *ST names are literal. Only local evidence becomes a link.
-const inlineTokens = /(`[^`\n]+`|\*\*[^*\n]+\*\*|(?<![\d*])\*(?!\s|ST)[^*\n]+(?<!\s)\*(?![\d*])|\[E\d+\])/g;
+const inlineTokens = /(`[^`\n]+`|\*\*[^*\n]+\*\*|(?<![\d*])\*(?!\s|ST)[^*\n]+(?<!\s)\*(?![\d*])|\[(?:E|C)\d+\])/g;
 
 function inline(text: string, citations?: AgentCitations): ReactNode {
   return text.split(inlineTokens).map((part, index) => {
@@ -14,11 +15,14 @@ function inline(text: string, citations?: AgentCitations): ReactNode {
     if (part.startsWith("`")) return <code key={index}>{part.slice(1, -1)}</code>;
     if (part.startsWith("**")) return <strong key={index}>{inline(part.slice(2, -2), citations)}</strong>;
     if (part.startsWith("*")) return <em key={index}>{inline(part.slice(1, -1), citations)}</em>;
-    const id = part.slice(1, -1);
-    if (!citations?.ids.has(id)) return part;
-    const targetId = `${citations.prefix}-${id}`;
+    const rawId = part.slice(1, -1);
+    const canonicalId = citations?.ids.has(rawId)
+      ? rawId
+      : citations?.aliasToId?.get(rawId);
+    if (!canonicalId || !citations?.ids.has(canonicalId)) return part;
+    const targetId = `${citations.prefix}-${canonicalId}`;
     return (
-      <a key={index} className="agent-inline-citation" href={`#${targetId}`} aria-label={`查看证据 ${id}`} onClick={event => {
+      <a key={index} className="agent-inline-citation" href={`#${targetId}`} aria-label={`查看证据 ${rawId}`} onClick={event => {
         // The app owns hash navigation. Keep focus within this answer.
         event.preventDefault();
         const target = event.currentTarget.ownerDocument.getElementById(targetId);

@@ -2,11 +2,10 @@ import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } fro
 import { ExternalLink, Menu, Play, RefreshCw, Search, Send, X } from "lucide-react";
 import type { LlmSettings, ScreenCriteria, WatchlistItem } from "../../types";
 import { buildSentimentParameterProposal, type SentimentParameterProposal } from "../../lib/evolutionPolicy";
-import { getSentimentStrategies, getSentimentStrategyVersions, rollbackSentimentStrategy, saveSentimentStrategy, setSentimentStrategyStatus, type SentimentStrategy, type SentimentStrategyVersion } from "../../lib/evolution";
+import { getSentimentStrategies, getSentimentStrategyVersions, rollbackSentimentStrategy, saveSentimentStrategy, setSentimentStrategyStatus, validateSentimentStrategy, type SentimentStrategy, type SentimentStrategyVersion } from "../../lib/evolution";
 import type { SentimentEvidence, SentimentSnapshot, SentimentTimelinePoint } from "../../types/sentiment";
 import { normalizeStockCode, normalizeStockCodeForMarket } from "../../lib/format";
-import { buildLlmConfig, requireBacktestResult } from "../../lib/contracts";
-import { postJson } from "../../lib/tauri";
+import { buildLlmConfig } from "../../lib/contracts";
 import { useSentiment } from "../../hooks/useSentiment";
 import { useNewsMobile, useReadingScroll } from "./useNewsDesk";
 import { useMobileComposer } from "../../hooks/useMobileComposer";
@@ -384,31 +383,82 @@ function StockWorkspace({ code, view, props, state, onSelect, stockOpen, onStock
     setParameterBacktestLoading(true); setParameterBacktestError(undefined);
     const baselineCriteria = { ...props.criteria };
     const candidateCriteria = candidateCriteriaForProposal();
-    const buildPayload = (criteria: typeof baselineCriteria) => ({ source: "criteria", criteria, strategy_mode: "sentiment_parameter_v1", stock_codes: [], start_date: "20260701", end_date: "20260930", top_n: Math.max(1, Math.min(100, Number(criteria.limit || 10))), rebalance_frequency: "monthly", transaction_cost_bps: 10, benchmark: "candidate_equal_weight" });
     try {
-      const [baselineRaw, candidateRaw] = await Promise.all([
-        postJson<unknown>("/api/backtest", buildPayload(baselineCriteria), { timeoutMs: 90_000 }),
-        postJson<unknown>("/api/backtest", buildPayload(candidateCriteria), { timeoutMs: 90_000 }),
-      ]);
-      const baseline = requireBacktestResult(baselineRaw); const candidate = requireBacktestResult(candidateRaw);
-      const backtest = { period: "20260701—20260930", baseline: { returned: baseline.metrics.num_stocks, maxDrawdown: baseline.metrics.max_drawdown ?? null, concentration: null }, candidate: { returned: candidate.metrics.num_stocks, maxDrawdown: candidate.metrics.max_drawdown ?? null, concentration: null } };
+      const verdict = await validateSentimentStrategy({
+        market: props.market || "cn",
+        stage: parameterProposal.stage,
+        evidence_ids: parameterProposal.evidenceIds,
+        baseline_criteria: baselineCriteria,
+        criteria: candidateCriteria,
+        changes: parameterProposal.changes.map((change) => ({
+          field: String(change.field),
+          before: change.before,
+          after: change.after,
+          relative_change: change.relativeChange,
+          reason: change.reason,
+        })),
+        source_analysis_id: analysis?.analysis_id,
+      });
+      const backtest = {
+        period: verdict.period,
+        validationId: verdict.validation_id,
+        serverPassed: verdict.passed,
+        gateReasons: verdict.gate_reasons,
+        validationTier: verdict.validation_tier,
+        formalScoringEligible: verdict.formal_scoring_eligible,
+        pitNotice: verdict.pit_notice,
+        baseline: {
+          returned: verdict.baseline.returned,
+          maxDrawdown: verdict.baseline.max_drawdown ?? null,
+          totalReturn: verdict.baseline.total_return ?? null,
+          excessReturn: verdict.baseline.excess_return ?? null,
+          concentration: null,
+          transactionCostBps: verdict.baseline.transaction_cost_bps,
+          benchmark: verdict.baseline.benchmark,
+        },
+        candidate: {
+          returned: verdict.candidate.returned,
+          maxDrawdown: verdict.candidate.max_drawdown ?? null,
+          totalReturn: verdict.candidate.total_return ?? null,
+          excessReturn: verdict.candidate.excess_return ?? null,
+          concentration: null,
+          transactionCostBps: verdict.candidate.transaction_cost_bps,
+          benchmark: verdict.candidate.benchmark,
+        },
+      };
       setParameterProposal((previous) => previous === parameterProposal ? buildSentimentParameterProposal({ stage: previous.stage, currentCriteria: props.criteria || {}, evidenceIds: previous.evidenceIds, evidenceSummary: previous.evidenceSummary, backtest }) : previous);
     } catch (cause) { setParameterBacktestError(cause instanceof Error ? cause.message : String(cause)); }
     finally { setParameterBacktestLoading(false); }
   };
 
   const applyParameterProposal = () => {
-    if (!parameterProposal?.canSaveStrategy || !props.onApplyScreenCriteria) return;
+    if (!parameterProposal?.changes.length || !props.onApplyScreenCriteria) return;
     props.onApplyScreenCriteria(candidateCriteriaForProposal());
     props.onGoToScreen?.();
     setParameterProposal(undefined);
   };
   const saveParameterStrategy = async () => {
-    if (!parameterProposal?.canSaveStrategy) return;
+    if (!parameterProposal?.canSaveStrategy || !parameterProposal.backtest.validationId) return;
     setStrategySaving(true); setStrategyError(undefined);
     try {
       const name = strategyName.trim() || `情绪${parameterProposal.stage}策略`;
-      await saveSentimentStrategy({ strategy_id: strategyIdFromName(name, parameterProposal.stage), name, stage: parameterProposal.stage, evidence_ids: parameterProposal.evidenceIds, changes: parameterProposal.changes.map((change) => ({ ...change, relative_change: change.relativeChange })), criteria: candidateCriteriaForProposal(), backtest: { ...parameterProposal.backtest, passed: true }, source_analysis_id: analysis?.analysis_id });
+      await saveSentimentStrategy({
+        strategy_id: strategyIdFromName(name, parameterProposal.stage),
+        name,
+        stage: parameterProposal.stage,
+        evidence_ids: parameterProposal.evidenceIds,
+        changes: parameterProposal.changes.map((change) => ({
+          field: String(change.field),
+          before: change.before,
+          after: change.after,
+          relative_change: change.relativeChange,
+          reason: change.reason,
+        })),
+        criteria: candidateCriteriaForProposal(),
+        validation_id: parameterProposal.backtest.validationId,
+        backtest: parameterProposal.backtest,
+        source_analysis_id: analysis?.analysis_id,
+      });
       setStrategyName("");
       setStrategies((await getSentimentStrategies()).items);
     } catch (cause) { setStrategyError(cause instanceof Error ? cause.message : String(cause)); }
@@ -520,13 +570,14 @@ function StockWorkspace({ code, view, props, state, onSelect, stockOpen, onStock
         <p>模板：{parameterProposal.templateId} · 阶段：{parameterProposal.stage}</p>
         <p>{parameterProposal.evidenceSummary || "暂无摘要"}</p>
         {parameterProposal.changes.length ? <ul>{parameterProposal.changes.map((change) => <li key={String(change.field)}><strong>{String(change.field)}</strong>：{String(change.before ?? "未设置")} → {String(change.after ?? "未设置")}<small>{change.reason}</small></li>)}</ul> : <p>当前证据不足以提出参数调整。系统不会自动放宽风险约束。</p>}
-        {parameterBacktestLoading ? <p className="sentiment-quality-note" role="status">正在运行固定窗口回测…</p>
-          : parameterBacktestError ? <p className="evolution-error" role="alert">回测失败：{parameterBacktestError}</p>
+        {parameterBacktestLoading ? <p className="sentiment-quality-note" role="status">正在运行服务端对照回测验证…</p>
+          : parameterBacktestError ? <p className="evolution-error" role="alert">回测验证失败：{parameterBacktestError}</p>
           : <p className="sentiment-quality-note" role="status">{parameterProposal.backtest.period === "待回测"
-            ? "应用前需完成固定窗口回测。"
-            : "已完成固定窗口回测：" + parameterProposal.backtest.period + "。"}</p>}
+            ? "保存策略前需完成服务端基线对照回测验证。"
+            : `服务端对照验证（${parameterProposal.backtest.period}）：${parameterProposal.backtest.serverPassed ? "通过研究候选门禁" : "未通过门禁"}${parameterProposal.backtest.gateReasons?.length ? `（${parameterProposal.backtest.gateReasons.join("；")}）` : ""}。`}</p>}
+        <p className="sentiment-quality-note">{parameterProposal.pitNotice}</p>
          {parameterProposal.canSaveStrategy && <input className="sentiment-strategy-name" value={strategyName} onChange={(event) => setStrategyName(event.target.value)} placeholder="策略名称（可选）" aria-label="策略名称" />}
-         <div><button type="button" className="btn" disabled={parameterBacktestLoading || !props.criteria || !parameterProposal.changes.length} onClick={() => void runParameterBacktest()}>{parameterBacktestLoading ? "回测中…" : parameterProposal.backtest.period === "待回测" ? "运行固定窗口回测" : "重新回测"}</button><button type="button" className="btn" disabled={!parameterProposal.canSaveStrategy || !props.onApplyScreenCriteria} onClick={applyParameterProposal}>确认本次应用</button><button type="button" className="btn" disabled={!parameterProposal.canSaveStrategy || strategySaving} onClick={() => void saveParameterStrategy()}>{strategySaving ? "保存中…" : "保存为情绪策略"}</button></div>
+         <div><button type="button" className="btn" disabled={parameterBacktestLoading || !props.criteria || !parameterProposal.changes.length} onClick={() => void runParameterBacktest()}>{parameterBacktestLoading ? "验证中…" : parameterProposal.backtest.period === "待回测" ? "运行服务端对照验证" : "重新对照验证"}</button><button type="button" className="btn" disabled={!parameterProposal.changes.length || !props.onApplyScreenCriteria} onClick={applyParameterProposal}>临时应用到筛选条件</button><button type="button" className="btn" disabled={!parameterProposal.canSaveStrategy || strategySaving} onClick={() => void saveParameterStrategy()}>{strategySaving ? "保存中…" : "保存为研究候选策略"}</button></div>
       </section>}
       {strategyError && <p className="evolution-error" role="alert">{strategyError}</p>}
       <SentimentStrategyPanel strategies={strategies} history={strategyHistory} onLoad={loadStrategy} onToggle={toggleStrategy} onHistory={showStrategyHistory} onRollback={rollbackStrategy} />

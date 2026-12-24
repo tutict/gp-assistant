@@ -1085,7 +1085,47 @@ export interface AgentEvidenceItem {
   audit_status?: string | null;
   stock_codes?: string[];
   remote_export_allowed?: boolean;
+  unavailable?: boolean;
+  data_status?: "valid" | "stale" | "unavailable" | "missing" | string;
   metadata?: Record<string, unknown>;
+}
+
+export interface AgentTaskPlan {
+  task_type: string;
+  market: string;
+  securities: string[];
+  time_range?: {
+    start_date?: string | null;
+    end_date?: string | null;
+    as_of?: string | null;
+    label?: string;
+  };
+  required_tools: string[];
+  evidence_requirements: string[];
+  uncertainties: string[];
+  needs_clarification: boolean;
+  clarification_prompt?: string | null;
+}
+
+export interface EvidenceStatusSummary {
+  status: "ready" | "missing" | "stale" | "community_only" | "unavailable" | "partial_unavailable" | string;
+  reason?: string;
+  citation_count?: number;
+  unavailable_count?: number;
+  stale_count?: number;
+  community_only?: boolean;
+  fact_supported?: boolean;
+  as_of?: string | null;
+}
+
+export interface AgentPersonalLearningMeta {
+  enabled: boolean;
+  paused?: boolean;
+  applied: boolean;
+  version_id?: string | null;
+  source_kind?: string | null;
+  remote_sent?: boolean;
+  reason?: string | null;
 }
 
 export interface AgentResearchContext {
@@ -1113,12 +1153,23 @@ export interface AgentHarnessMeta {
   model?: string | null;
   model_outcome?: string;
   api_format?: string;
+  personal_learning?: AgentPersonalLearningMeta | null;
 }
 
 export interface AgentResult {
   reply?: string;
   action?: string;
   intent?: AgentIntent | null;
+  task_plan?: AgentTaskPlan | null;
+  evidence_status?: EvidenceStatusSummary | null;
+  remote_evidence_policy?: {
+    remote_safe_only?: boolean;
+    private_evidence_egress_allowed?: boolean;
+    warning?: string;
+  } | null;
+  community_only?: boolean;
+  fact_supported?: boolean;
+  shared_retrieval_contract?: string;
   tool_calls?: AgentToolCall[];
   evidence_summary?: AgentEvidenceItem[];
   answer_sections?: AgentAnswerSection[];

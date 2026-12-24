@@ -584,32 +584,43 @@ it("has one research boundary in the active sentiment view", async () => {
   expect(renderer!.root.findAllByProps({ className: "sentiment-disclaimer" })).toHaveLength(0);
 });
 
-it("shows one fixed-window status while waiting, on failure and after retry", async () => {
-  let resolveBaseline: (value: unknown) => void = () => undefined;
-  let rejectCandidate: (error: Error) => void = () => undefined;
-  const backtest = vi.fn()
-    .mockImplementationOnce(() => new Promise((resolve) => { resolveBaseline = resolve; }))
-    .mockImplementationOnce(() => new Promise((_, reject) => { rejectCandidate = reject; }));
-  const successful = { metrics: { total_return: 0.02, num_stocks: 6, max_drawdown: -0.01 }, equity_curve: [], symbols: [] };
-  backtest.mockResolvedValue(successful);
+it("runs server-authoritative sentiment validation on failure and retry with PIT disclosure", async () => {
+  let rejectFirst: (error: Error) => void = () => undefined;
+  const validate = vi.fn()
+    .mockImplementationOnce(() => new Promise((_, reject) => { rejectFirst = reject; }))
+    .mockResolvedValue({
+      validation_id: "sv-test-1",
+      source_analysis_id: "a1",
+      market: "cn",
+      stage: "过热",
+      period: "20260101—20260630",
+      passed: true,
+      gate_reasons: [],
+      baseline: { returned: 10, max_drawdown: -0.15, total_return: 0.1, excess_return: 0.02, transaction_cost_bps: 10, benchmark: "candidate_equal_weight" },
+      candidate: { returned: 8, max_drawdown: -0.11, total_return: 0.12, excess_return: 0.04, transaction_cost_bps: 10, benchmark: "candidate_equal_weight" },
+      criteria: { max_pe: 18 },
+      changes: [{ field: "max_pe", before: 20, after: 18, relative_change: -0.1 }],
+      validation_tier: "research_candidate_only",
+      formal_scoring_eligible: false,
+      pit_notice: "当前本地缺少真实 PIT 历史情绪数据，仅作为研究筛选候选，不改写正式评分权重。",
+      created_at: 1000,
+    });
   const existing = postJson.getMockImplementation()!;
   postJson.mockImplementation(async (path: string) => {
-    if (path === "/api/backtest") return backtest();
+    if (path === "/api/sentiment/strategies/validate") return validate();
     if (path.endsWith("/latest")) return { analysis: { ...previous, stage: "过热", evidence_ids: ["E1"] } };
     return existing(path);
   });
   await act(async () => { renderer = create(<SentimentPanel initialView="sentiment" initialCode={snapshot.stock_code} criteria={{ max_pe: 20 }} />); });
   await click("按当前情绪优化选股");
   const proposal = () => textOf(renderer!.root.findByProps({ "aria-label": "情绪选股参数建议" }).children);
-  expect(proposal()).toContain("应用前需完成固定窗口回测。");
-  await click("运行固定窗口回测");
-  expect(proposal()).toContain("正在运行固定窗口回测…");
-  expect(proposal()).not.toContain("应用前需完成固定窗口回测。");
-  await act(async () => { resolveBaseline(successful); rejectCandidate(new Error("样本不足")); });
-  expect(proposal()).toContain("回测失败：样本不足");
-  expect(proposal()).not.toContain("应用前需完成固定窗口回测。");
-  await click("运行固定窗口回测");
-  expect(proposal()).toContain("已完成固定窗口回测：20260701—20260930。");
+  expect(proposal()).toContain("保存策略前需完成服务端基线对照回测验证。");
+  await click("运行服务端对照验证");
+  expect(proposal()).toContain("正在运行服务端对照回测验证…");
+  await act(async () => { rejectFirst(new Error("样本不足")); });
+  expect(proposal()).toContain("回测验证失败：样本不足");
+  await click("运行服务端对照验证");
+  expect(proposal()).toContain("服务端对照验证（20260101—20260630）：通过研究候选门禁");
+  expect(proposal()).toContain("不改写正式评分权重");
   expect(proposal()).not.toContain("样本不足");
-  expect(proposal()).not.toContain("应用前需完成固定窗口回测。");
 });

@@ -53,10 +53,41 @@ export function AgentResultView({ result, watchlist, onToggleWatchlist, reply = 
   const citationPrefix = `agent-evidence-${useId().replace(/[^a-zA-Z0-9_-]/g, "")}`;
   const citations = useMemo(() => {
     const evidence = Array.isArray(result.evidence_summary) ? result.evidence_summary.slice(0, MAX_AGENT_EVIDENCE_ITEMS) : [];
-    return { prefix: citationPrefix, ids: new Set(evidence.flatMap((item, index) => item ? [evidenceId(item, index)] : [])) };
+    const ids = new Set<string>();
+    const aliasToId = new Map<string, string>();
+    evidence.forEach((item, index) => {
+      if (!item) return;
+      const eid = evidenceId(item, index);
+      ids.add(eid);
+      if (item.citation_id && /^C[1-9]\d*$/.test(item.citation_id)) {
+        aliasToId.set(item.citation_id, eid);
+      }
+    });
+    return { prefix: citationPrefix, ids, aliasToId };
   }, [citationPrefix, result.evidence_summary]);
   return (
     <div className="agent-result-stack">
+      {result.task_plan && (
+        <div className="agent-task-plan" role="status">
+          <strong>任务计划 · {INTENT_LABELS[result.task_plan.task_type] || result.task_plan.task_type}</strong>
+          <span>范围：{result.task_plan.securities.length ? result.task_plan.securities.join("、") : (result.task_plan.market === "hk" ? "港股" : "A 股")}</span>
+          {result.task_plan.time_range?.label && <span>时间：{result.task_plan.time_range.label}</span>}
+          {result.task_plan.required_tools.length > 0 && <span>工具：{result.task_plan.required_tools.join(" → ")}</span>}
+          {result.task_plan.uncertainties.length > 0 && <span>待确认：{result.task_plan.uncertainties.join("；")}</span>}
+        </div>
+      )}
+      {result.evidence_status && result.evidence_status.status !== "ready" && (
+        <div className="agent-evidence-status" role="status">
+          <strong>证据状态：{EVIDENCE_OVERALL_STATUS_LABELS[result.evidence_status.status] || result.evidence_status.status}</strong>
+          {result.evidence_status.reason && <span>{result.evidence_status.reason}</span>}
+        </div>
+      )}
+      {result.harness?.personal_learning?.applied && result.harness.personal_learning.version_id && (
+        <div className="agent-evidence-status" role="status">
+          <strong>个人学习版本：{result.harness.personal_learning.version_id}</strong>
+          <span>{result.harness.personal_learning.remote_sent ? "已脱敏随本次模型请求应用" : "仅本地应用"}</span>
+        </div>
+      )}
       {reply && <div className={replyClassName}><AgentMarkdown text={reply} citations={citations} /></div>}
       {result.research_context && (
         <div className="agent-research-context" role="status">
@@ -119,12 +150,18 @@ function AgentDomainResult({ result, watchlist, onToggleWatchlist }: {
 
 const INTENT_LABELS: Record<string, string> = {
   trend_analysis: "趋势分析",
+  trend_screen: "趋势筛选",
   sector_analysis: "板块分析",
   portfolio_simulation: "组合回测",
+  portfolio_backtest: "组合回测",
   stock_screen: "条件选股",
   stock_snapshot: "个股观察",
+  stock_observe: "个股观察",
   stock_news: "消息研究",
+  news_evidence: "研究证据检索",
+  observe_then_news: "个股核验 + 证据检索",
   watchlist_action: "自选操作",
+  watchlist_review: "自选观察",
   clarify: "需要补充问题",
   stock_research: "股票研究",
 };
@@ -147,14 +184,28 @@ function evidenceId(item: AgentEvidenceItem, index: number) {
   return item.id && /^E[1-9]\d*$/.test(item.id) ? item.id : `E${index + 1}`;
 }
 
+const EVIDENCE_OVERALL_STATUS_LABELS: Record<string, string> = {
+  ready: "证据可用",
+  missing: "缺少可用证据",
+  stale: "证据偏旧",
+  community_only: "仅社区线索",
+  unavailable: "原证据失效",
+  partial_unavailable: "部分引用失效",
+};
+const EVIDENCE_DATA_STATUS_LABELS: Record<string, string> = {
+  unavailable: "原证据失效",
+  stale: "数据偏旧",
+  missing: "证据缺失",
+};
 const EVIDENCE_STATUS_LABELS: Record<string, string> = {
   candidate: "候选数据，尚未核验", candidate_only: "候选数据，尚未核验", unverified: "尚未核验", verified: "已核验",
   official: "官方披露", official_disclosure: "官方披露", official_disclosure_unaudited: "官方披露，未经审计",
   metadata_only: "仅有披露线索，尚未核验",
 };
 const EVIDENCE_SOURCE_LABELS: Record<string, string> = {
-  primary: "一手来源", official: "官方披露", official_filing: "官方公告", filing: "官方公告",
-  financial_snapshot: "财务快照", candidate: "候选数据", media: "媒体报道", news: "新闻报道", user_import: "用户资料",
+  primary: "一手来源", policy_official: "政策/监管", official: "官方披露", official_filing: "官方公告", filing: "官方公告",
+  financial_snapshot: "财务快照", candidate: "候选数据", news_media: "主流媒体", media: "媒体报道", news: "新闻报道",
+  research_report: "研究报告", community: "社区线索", user_import: "用户资料",
 };
 const EVIDENCE_UNIT_LABELS: Record<string, string> = { million: "百万元", billion: "十亿元", percent: "%", per_share: "每股" };
 
@@ -214,15 +265,22 @@ function EvidenceSourceCard({ item, id, citationPrefix }: { item: AgentEvidenceI
   const audit = item.audit_status === "unaudited"
     ? item.verification_status === "official_disclosure_unaudited" ? "" : "未经审计"
     : item.audit_status;
+  const dataStatusBadge = item.unavailable
+    ? "原证据失效"
+    : item.data_status ? EVIDENCE_DATA_STATUS_LABELS[item.data_status] || "" : "";
+  const privacyBadge = item.remote_export_allowed === false ? "仅本地可见" : "";
+  const displayId = item.citation_id && item.citation_id !== id ? `${id} / ${item.citation_id}` : id;
   return <article id={`${citationPrefix}-${id}`} tabIndex={-1}>
-    <span>{`${id}${level && level !== "evidence" ? ` · ${EVIDENCE_SOURCE_LABELS[level] || level}` : ""}`}</span>
+    <span>{`${displayId}${level && level !== "evidence" ? ` · ${EVIDENCE_SOURCE_LABELS[level] || level}` : ""}`}</span>
     <strong>{title}</strong>
     {item.summary && item.summary !== title && <p>{item.summary}</p>}
     {item.source && item.source !== title && item.source !== item.summary && <em>{item.source}</em>}
     {(item.published_at || item.document_id) && <em>披露日期：{item.published_at || "未提供"}</em>}
-    {(status || audit || item.summary_kind === "article_summary") && <em>{[
+    {(status || audit || dataStatusBadge || privacyBadge || item.summary_kind === "article_summary") && <em>{[
       status,
       audit,
+      dataStatusBadge,
+      privacyBadge,
       item.summary_kind === "article_summary" ? "正文摘要" : "",
     ].filter(Boolean).join(" · ")}</em>}
     {url && <button className="agent-source-open" type="button" disabled={opening} onClick={openSource}>{opening ? "正在打开…" : "查看原文"}</button>}

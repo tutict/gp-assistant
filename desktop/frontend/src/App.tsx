@@ -152,6 +152,7 @@ export default function App({ onMounted }: AppProps) {
 
   // Filter criteria state
   const [criteria, setCriteria] = useWorkspaceState("app.criteria", DEFAULT_FILTER_CRITERIA);
+  const [temporaryCriteriaBackup, setTemporaryCriteriaBackup] = useState<FilterCriteria | null>(null);
 
   useEffect(() => {
     const mobile = isMobileTauriRuntime();
@@ -302,18 +303,22 @@ export default function App({ onMounted }: AppProps) {
     navigate("news");
   }, [navigate, setSelectedStock]);
   const applyEvolutionCriteria = useCallback((next: ScreenCriteria) => {
+    setTemporaryCriteriaBackup((existing) => existing ?? criteria);
     setCriteria((previous) => ({
       ...previous,
       minRoe: next.min_roe == null ? previous.minRoe : String(next.min_roe * 100),
       maxPe: next.max_pe == null ? previous.maxPe : String(next.max_pe),
       maxPb: next.max_pb == null ? previous.maxPb : String(next.max_pb),
       minMcap: next.min_market_cap_billion == null ? previous.minMcap : String(next.min_market_cap_billion),
-      industry: next.industry ?? previous.industry,
-      marketScope: next.market_scope ?? previous.marketScope,
       resultLimit: next.limit ?? previous.resultLimit,
       scoreProfile: next.score_profile ?? previous.scoreProfile,
     }));
-  }, []);
+  }, [criteria, setCriteria]);
+  const restoreTemporaryCriteria = useCallback(() => {
+    if (!temporaryCriteriaBackup) return;
+    setCriteria(temporaryCriteriaBackup);
+    setTemporaryCriteriaBackup(null);
+  }, [setCriteria, temporaryCriteriaBackup]);
   const handoffToAgent = useCallback((prompt: string) => {
     setAgentDraftRequest((prev) => ({ prompt, requestId: (prev?.requestId ?? 0) + 1 }));
     navigate("agent");
@@ -402,6 +407,7 @@ export default function App({ onMounted }: AppProps) {
         <div className="workbench-notices">
       {!credentialsReady && <p role="status">密钥正在初始化，可继续本地编辑；模型提交与设置保存暂不可用。</p>}
       {credentialError && <PanelFeedback kind="error" title="密钥保存状态" description={credentialError} action={credentialMigrationPending ? <button type="button" onClick={() => void retryCredentialMigration()}>重试安全迁移</button> : undefined} />}
+      {temporaryCriteriaBackup && <PanelFeedback kind="empty" title="已临时应用情绪筛选候选" description="当前筛选条件为研究候选临时覆盖，不影响正式评分权重，也不改动行业与板块保护字段。" action={<button type="button" className="action-btn" onClick={restoreTemporaryCriteria}>恢复应用前条件</button>} />}
         </div>
         {view === "screen" && (
           market === "hk" ? null : <FilterBar status={marketStatus} onStatusChange={setMarketStatus} />

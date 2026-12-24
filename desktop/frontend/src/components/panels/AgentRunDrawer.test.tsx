@@ -25,9 +25,12 @@ vi.mock("../../lib/gepaLab", () => ({
   listenGepaEvents: async () => undefined,
 }));
 vi.mock("../../lib/evolution", () => ({
+  actOnPersonalLearningVersion: vi.fn(),
   deleteEvolutionRule: vi.fn(),
   editEvolutionRule: vi.fn(),
+  evaluatePersonalLearning: vi.fn(),
   getEvolutionProfile: vi.fn().mockResolvedValue({ settings: { enabled: false, coach_mode: false, local_only: true, review_trigger: "explicit", retain_raw_conversation: false, profile_version: 1 }, profile_version: 1, rules: [], suppressed_kinds: [] }),
+  getPersonalLearningState: vi.fn().mockResolvedValue(null),
   resetEvolutionProfile: vi.fn(),
   setEvolutionRuleStatus: vi.fn(),
   suppressEvolutionKind: vi.fn(),
@@ -246,7 +249,8 @@ afterEach(async () => {
 describe("AgentRunDrawer list", () => {
   it("opens on the selected research method tab", async () => {
     const renderer = await renderDrawer({ open: true, initialTab: "profile" });
-    expect(renderedText(renderer)).toContain("研究画像");
+    expect(renderedText(renderer)).toContain("个人学习与已迁移规则");
+    expect(renderedText(renderer)).not.toContain("研究画像");
     const selectedTab = renderer.root.findAllByProps({ role: "tab", "aria-selected": true })[0];
     expect(selectedTab.children).toContain("研究方法");
     expect(renderedText(renderer)).toContain("基础研究方法");
@@ -261,7 +265,7 @@ describe("AgentRunDrawer list", () => {
     });
     expect(renderer.root.findAllByProps({ role: "dialog" })).toHaveLength(1);
     expect(renderedText(renderer)).toContain("开始 GEPA 实验");
-    expect(renderedText(renderer)).toContain("开启研究教练");
+    expect(renderedText(renderer)).toContain("开启个人学习");
   });
   it("recovers a GEPA report when switching tabs and closing the drawer mid-run", async () => {
     vi.useFakeTimers();

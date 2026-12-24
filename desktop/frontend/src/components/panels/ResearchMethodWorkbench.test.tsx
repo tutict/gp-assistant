@@ -2,9 +2,12 @@ import { act, create, type ReactTestInstance, type ReactTestRenderer } from "rea
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const evolutionApi = vi.hoisted(() => ({
+  actOnPersonalLearningVersion: vi.fn(),
   deleteEvolutionRule: vi.fn(),
   editEvolutionRule: vi.fn(),
+  evaluatePersonalLearning: vi.fn(),
   getEvolutionProfile: vi.fn(),
+  getPersonalLearningState: vi.fn(() => Promise.resolve(null)),
   resetEvolutionProfile: vi.fn(),
   setEvolutionRuleStatus: vi.fn(),
   suppressEvolutionKind: vi.fn(),
@@ -154,8 +157,10 @@ describe("ResearchMethodWorkbench", () => {
     });
     await flush();
 
-    expect(textOf(renderer.root)).toContain("研究画像");
-    expect(textOf(renderer.root)).toContain("开启研究教练");
+    expect(textOf(renderer.root)).toContain("个人学习与已迁移规则");
+    expect(textOf(renderer.root)).not.toContain("研究画像");
+    expect(textOf(renderer.root)).toContain("开启个人学习");
+    expect(textOf(renderer.root)).toContain("允许将脱敏后的个人学习方法发送给远程模型");
     expect(textOf(renderer.root)).toContain("基础研究方法");
     expect(textOf(renderer.root)).toContain("游资早期研究");
     expect(textOf(renderer.root)).toContain("价值复利研究");
@@ -163,8 +168,7 @@ describe("ResearchMethodWorkbench", () => {
     expect(textOf(renderer.root)).toContain("60");
     expect(textOf(renderer.root)).toContain("120");
     expect(textOf(renderer.root)).toContain("发送给当前 Agent 模型");
-    expect(textOf(renderer.root)).toContain("反思参考");
-    expect(textOf(renderer.root)).toContain("GEPA 可能跳过反思");
+    expect(textOf(renderer.root)).toContain("内置固定合成测试集");
     expect(textOf(renderer.root)).toContain("实验报告保存在本机");
     expect(selectionCheckbox().props.disabled).toBe(false);
     expect(renderer.root.findAllByProps({

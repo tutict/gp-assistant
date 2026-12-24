@@ -1082,6 +1082,7 @@ export function EvidenceInspector({ citation: item }: { citation: ResearchCitati
     <div className="research-evidence-meta">
       <span>{item.published_at ? formatDateTime(item.published_at) : "日期未提供"}</span>
       {item.page_number != null && <span>第 {item.page_number} 页</span>}
+      {item.remote_export_allowed === false && <span>仅本地可见</span>}
     </div>
     <blockquote>{item.excerpt}</blockquote>
     <details className="research-retrieval-details"><summary>检索技术详情</summary><dl>

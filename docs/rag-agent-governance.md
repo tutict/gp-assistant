@@ -103,8 +103,11 @@ cargo test --manifest-path desktop\src-tauri\Cargo.toml --lib research::tests::f
 - 安全、证据引用和工具事实保留是硬门禁；通过后才计算 rubric 覆盖率。候选必须经过 holdout 对照，并由用户显式应用，不能自动激活。
 - GEPA 报告写入本机 AppData，保存数据集哈希、引擎版本、seed、预算、逐案例分数和脱敏样例；API key、完整 URL 凭据和原始连接配置不得进入报告。
 - 现有策略拒绝仍进入 Agent ledger 和指标，但不再触发“五次拒绝后自动生成并激活”提示词升级。Overlay 应用使用 base prompt version compare-and-swap，版本变化时拒绝陈旧候选。
-- 自进化第一阶段只保存本地个人研究画像、证据化复盘和用户确认规则；个人画像默认不进入任何远程模型请求，也不修改全局 GEPA overlay。情绪参数建议必须经过白名单、证据和回测门禁。
-- 情绪策略保存为版本化本地记录，支持启用/停用、加载、历史版本和回滚；研究复盘支持显式触发、规则编辑与按建议类型抑制。模型增强复盘仅允许 direct localhost endpoint，拒绝代理和公共 provider。
+- 自进化模块（`evolution/self-evolution.sqlite` schema `v3`）已移除独立“研究画像”产品入口，将旧规则与历史复盘通过可恢复迁移整合进个人学习机制；“开启个人学习”与 GEPA 引擎可用状态严格分离。
+- 开启个人学习后，系统按当前用户（`user_scope_id`）从真实 Agent 对话、工具轨迹、证据引用、用户纠偏与明确反馈构造样本，按会话/时间切分训练与验证集防止泄漏；无标签普通对话不单独证明质量；仅在安全、引用/事实保留、无泄漏与带标签验证门禁全通过后自动应用到该用户的普通 Agent，并在 `harness.personal_learning` 记录生效版本，支持暂停、恢复、删除与回滚。
+- 个人学习默认本地存储与使用；向远程模型发送个人学习方法前必须开启显式开关并脱敏密钥、凭据、私有端点与非必要原文。内置 GEPA 评测集（`agent-gepa-eval-v1`）明确标注为 `synthetic_benchmark`，仅用于回归基线，不作为真实对话效果证明。
+- Agent 与消息页研究问答共用 `research::query_research_evidence_shared`（契约 `research-evidence-v2`）、统一 `as_of` 时间过滤、`remote_safe_only` 权限、社区线索拦截、`[E#]`/`[C#]` 证据引用与 `ready`/`missing`/`stale`/`community_only`/`unavailable` 状态语义；普通 Agent 每次运行生成结构化 `task_plan`，意图或证券范围不明确时先澄清而不盲目跑选股工具。
+- 情绪参数候选由服务端 `api_sentiment_strategy_validate` 基于动态历史区间和同快照基线/候选多指标（入选数、收益、超额、回撤与 10bps 交易成本）产出权威 `validation_id`；`api_sentiment_strategy_save` 拒绝客户端自填 `passed: true` 及任何 `scoring_parameters` 写入；前端临时应用保留应用前条件一键还原且不改动行业/市场范围保护字段。在缺少真实 PIT 历史情绪数据前，情绪候选始终保持 `validation_tier: "research_candidate_only"`、`formal_scoring_eligible: false`，不改写正式评分权重。
 
 ## RAG and Agent evaluation upgrade (2026-10-01)
 

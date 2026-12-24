@@ -628,7 +628,7 @@
   gap: 8px;
 }
 
-.agent-result-stack :is(.agent-model-answer-head, .agent-research-context, .agent-harness-meta, .agent-intent-card) {
+.agent-result-stack :is(.agent-model-answer-head, .agent-research-context, .agent-task-plan, .agent-evidence-status, .agent-harness-meta, .agent-intent-card) {
   display: flex;
   flex-wrap: wrap;
   align-items: baseline;
