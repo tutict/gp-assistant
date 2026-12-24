@@ -3770,7 +3770,9 @@ html.kline-mobile-fullscreen .kline-workspace.fullscreen .kline-stats {
   text-underline-offset: 3px;
 }
 
-.agent-research-context {
+.agent-research-context,
+.agent-task-plan,
+.agent-evidence-status {
   display: grid;
   gap: 4px;
   color: var(--text-secondary);
@@ -3778,7 +3780,9 @@ html.kline-mobile-fullscreen .kline-workspace.fullscreen .kline-stats {
   overflow-wrap: anywhere;
 }
 
-.agent-research-context strong {
+.agent-research-context strong,
+.agent-task-plan strong,
+.agent-evidence-status strong {
   color: var(--text);
 }
 

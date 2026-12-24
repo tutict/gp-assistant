@@ -101,12 +101,69 @@ fn merge_fields(stock: &mut gp_core::StockItem, row: &Map<String, Value>) {
             "deducted_net_profit_growth_rate",
             &mut stock.deducted_net_profit_growth_rate,
         ),
+        ("institution_buy_ratio", &mut stock.institution_buy_ratio),
+        ("institution_sell_ratio", &mut stock.institution_sell_ratio),
         ("latest_eps", &mut stock.latest_eps),
     ] {
         if target.is_none_or(|value| !value.is_finite()) {
             *target = crate::market_domain::financial::finite_object_number(row, field);
         }
     }
+}
+
+pub(super) fn static_source<'a>(
+    data: &'a gp_core::CoreDataSet,
+    stocks: Option<&'a [gp_core::StockItem]>,
+) -> gp_core::StaticDataSource<'a> {
+    match stocks {
+        Some(stocks) => gp_core::StaticDataSource::with_stocks(data, stocks),
+        None => gp_core::StaticDataSource::new(data),
+    }
+}
+
+pub(super) fn trend_candidate_codes(
+    data: &gp_core::CoreDataSet,
+    stocks: Option<&[gp_core::StockItem]>,
+    request: &gp_core::TrendScreenRequest,
+) -> Vec<String> {
+    if request.criteria.require_institution_buy_ratio_gt_sell_ratio {
+        let source = match stocks {
+            Some(stocks) => gp_core::StaticDataSource::with_stocks(data, stocks),
+            None => gp_core::StaticDataSource::new(data),
+        };
+        let mut expanded = request.criteria.clone();
+        expanded.limit = 200.min((request.limit * 5).max(request.criteria.limit).max(50));
+        return gp_core::screen_with_source(&source, &expanded)
+            .map(|res| res.items.into_iter().map(|item| item.stock.code).collect())
+            .unwrap_or_default();
+    }
+    gp_core::trend_screen_candidate_codes(stocks.unwrap_or(data.stocks.as_slice()), request)
+}
+
+pub(super) fn trend_warmup_start_date(start_date: &str, end_date: &str) -> String {
+    crate::market_domain::dates::compact_date_key(end_date)
+        .and_then(|end| chrono::NaiveDate::parse_from_str(&end, "%Y%m%d").ok())
+        .map(|end| {
+            let warmup = (end - chrono::Duration::days(210))
+                .format("%Y%m%d")
+                .to_string();
+            let requested = crate::market_domain::dates::compact_date_key(start_date)
+                .unwrap_or_else(|| start_date.to_string());
+            if requested <= warmup { requested } else { warmup }
+        })
+        .unwrap_or_else(|| start_date.to_string())
+}
+
+pub(super) fn backtest_candidate_codes(
+    data: &gp_core::CoreDataSet,
+    stocks: Option<&[gp_core::StockItem]>,
+    request: &gp_core::BacktestRequest,
+) -> Vec<String> {
+    if request.criteria.require_institution_buy_ratio_gt_sell_ratio {
+        let source = gp_core::StaticDataSource::with_overrides(data, stocks, None);
+        return gp_core::backtest_required_history_symbols(&source, request).unwrap_or_default();
+    }
+    gp_core::backtest_selected_symbols(stocks.unwrap_or(data.stocks.as_slice()), request)
 }
 
 #[cfg(test)]

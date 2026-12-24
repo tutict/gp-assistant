@@ -412,6 +412,63 @@ describe("ScreenPanel adaptive states", () => {
     });
   });
 
+  it("allows starting a different mode while another mode's screening request is still in flight", async () => {
+    let resolveCustom: (value: unknown) => void = () => undefined;
+    let resolveAdaptive: (value: unknown) => void = () => undefined;
+    postJsonMock
+      .mockReturnValueOnce(new Promise((resolve) => { resolveCustom = resolve; }))
+      .mockReturnValueOnce(new Promise((resolve) => { resolveAdaptive = resolve; }));
+    const renderer = await renderPanel();
+    const customTab = renderer.root.find(
+      (node) => node.type === "button" && node.children.includes("自定义选股"),
+    );
+    const adaptiveTab = renderer.root.find(
+      (node) => node.type === "button" && node.children.includes("智能选股"),
+    );
+
+    await act(async () => {
+      customTab.props.onClick();
+    });
+    await act(async () => {
+      runButton(renderer).props.onClick();
+      await Promise.resolve();
+    });
+    expect(postJsonMock).toHaveBeenCalledTimes(1);
+    expect(postJsonMock.mock.calls[0][0]).toBe("/api/custom-screen");
+
+    await act(async () => {
+      adaptiveTab.props.onClick();
+    });
+    await act(async () => {
+      runButton(renderer).props.onClick();
+      await Promise.resolve();
+    });
+    expect(postJsonMock).toHaveBeenCalledTimes(2);
+    expect(postJsonMock.mock.calls[1][0]).toBe("/api/screen");
+
+    await act(async () => {
+      resolveAdaptive({
+        total: 1,
+        returned: 1,
+        items: [{ stock: { code: "600519.SH", name: "智能样本", price: 20 }, score: 9, reasons: [] }],
+        groups: [],
+      });
+      resolveCustom({
+        total: 1,
+        returned: 1,
+        items: [{ stock: { code: "000001.SZ", name: "自定义样本", price: 10 }, score: 8, reasons: [] }],
+        groups: [],
+      });
+      await Promise.resolve();
+    });
+
+    expect(textContent(renderer)).toContain("智能样本");
+    await act(async () => {
+      customTab.props.onClick();
+    });
+    expect(textContent(renderer)).toContain("自定义样本");
+  });
+
   it("restores each mode result and shows its fixed description", async () => {
     postJsonMock.mockResolvedValueOnce({
       total: 1,

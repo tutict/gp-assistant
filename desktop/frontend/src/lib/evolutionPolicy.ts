@@ -1,16 +1,54 @@
 import type { ScreenCriteria } from "../types";
 
 export type EvolutionSentimentStage = "过热" | "降温" | "中性／分歧" | "低迷" | "修复" | "证据不足";
-export interface SentimentBacktestSummary { period: string; baseline: { returned: number; maxDrawdown: number | null; concentration: number | null }; candidate: { returned: number; maxDrawdown: number | null; concentration: number | null } }
+export interface SentimentBacktestMetrics {
+  returned: number;
+  maxDrawdown: number | null;
+  concentration: number | null;
+  totalReturn?: number | null;
+  excessReturn?: number | null;
+  transactionCostBps?: number;
+  benchmark?: string;
+  [key: string]: unknown;
+}
+export interface SentimentBacktestSummary {
+  period: string;
+  baseline: SentimentBacktestMetrics;
+  candidate: SentimentBacktestMetrics;
+  validationId?: string;
+  serverPassed?: boolean;
+  gateReasons?: string[];
+  validationTier?: string;
+  formalScoringEligible?: boolean;
+  pitNotice?: string;
+}
 export interface SentimentProposalInput { stage: EvolutionSentimentStage; marketRegime?: string | null; currentCriteria: ScreenCriteria; evidenceIds: string[]; evidenceSummary: string; backtest: SentimentBacktestSummary }
 export interface SentimentParameterChange { field: keyof ScreenCriteria; before: number | string | boolean | undefined; after: number | string | boolean | undefined; relativeChange: number; reason: string }
-export interface SentimentParameterProposal { templateId: string; stage: EvolutionSentimentStage; marketRegime: string | null; changes: SentimentParameterChange[]; protectedFields: Array<keyof ScreenCriteria | "data_source" | "tool_permissions">; evidenceIds: string[]; evidenceSummary: string; backtest: SentimentBacktestSummary; requiresConfirmation: true; canSaveStrategy: boolean }
+export interface SentimentParameterProposal {
+  templateId: string;
+  stage: EvolutionSentimentStage;
+  marketRegime: string | null;
+  changes: SentimentParameterChange[];
+  protectedFields: Array<keyof ScreenCriteria | "data_source" | "tool_permissions">;
+  evidenceIds: string[];
+  evidenceSummary: string;
+  backtest: SentimentBacktestSummary;
+  requiresConfirmation: true;
+  canSaveStrategy: boolean;
+  formalScoringEligible: false;
+  pitNotice: string;
+}
 
 const PROTECTED_FIELDS: SentimentParameterProposal["protectedFields"] = ["include_st", "market_scope", "industry", "data_source", "tool_permissions"];
+const DEFAULT_PIT_NOTICE = "当前本地缺少真实 PIT 历史情绪数据，仅作为可回测研究候选并可临时应用到筛选条件，不改写正式评分权重。";
+const INTEGER_FIELDS = new Set<keyof ScreenCriteria>(["limit"]);
 const round = (value: number) => Math.round(value * 100) / 100;
 function boundedNumericChange(field: keyof ScreenCriteria, before: number | undefined, ratio: number, reason: string): SentimentParameterChange | null {
   if (before == null || !Number.isFinite(before)) return null;
-  return { field, before, after: round(before * (1 + ratio)), relativeChange: ratio, reason };
+  const after = INTEGER_FIELDS.has(field)
+    ? Math.max(1, Math.round(before * (1 + ratio)))
+    : round(before * (1 + ratio));
+  return { field, before, after, relativeChange: ratio, reason };
 }
 function proposalChanges(input: SentimentProposalInput): SentimentParameterChange[] {
   const { currentCriteria: criteria, stage } = input;
@@ -25,8 +63,19 @@ function proposalChanges(input: SentimentProposalInput): SentimentParameterChang
 }
 export function buildSentimentParameterProposal(input: SentimentProposalInput): SentimentParameterProposal {
   const changes = proposalChanges(input).map((change) => ({ ...change, relativeChange: Math.max(-0.2, Math.min(0.2, change.relativeChange)) }));
-  const candidateDrawdown = input.backtest.candidate.maxDrawdown;
-  const baselineDrawdown = input.backtest.baseline.maxDrawdown;
-  const backtestIsNonRegressive = candidateDrawdown != null && baselineDrawdown != null && Math.abs(candidateDrawdown) <= Math.abs(baselineDrawdown);
-  return { templateId: input.stage === "证据不足" ? "insufficient-evidence-v1" : `sentiment-${input.stage}-v1`, stage: input.stage, marketRegime: input.marketRegime ?? null, changes, protectedFields: [...PROTECTED_FIELDS], evidenceIds: [...input.evidenceIds], evidenceSummary: input.evidenceSummary, backtest: input.backtest, requiresConfirmation: true, canSaveStrategy: input.stage !== "证据不足" && input.evidenceIds.length > 0 && backtestIsNonRegressive };
+  const backtestPassed = input.backtest.serverPassed === true && Boolean(input.backtest.validationId);
+  return {
+    templateId: input.stage === "证据不足" ? "insufficient-evidence-v1" : `sentiment-${input.stage}-v1`,
+    stage: input.stage,
+    marketRegime: input.marketRegime ?? null,
+    changes,
+    protectedFields: [...PROTECTED_FIELDS],
+    evidenceIds: [...input.evidenceIds],
+    evidenceSummary: input.evidenceSummary,
+    backtest: input.backtest,
+    requiresConfirmation: true,
+    canSaveStrategy: input.stage !== "证据不足" && input.evidenceIds.length > 0 && changes.length > 0 && backtestPassed,
+    formalScoringEligible: false,
+    pitNotice: input.backtest.pitNotice || DEFAULT_PIT_NOTICE,
+  };
 }

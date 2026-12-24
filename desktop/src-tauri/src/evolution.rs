@@ -7,12 +7,31 @@ use tauri::{AppHandle, Manager};
 
 use crate::agent_ledger;
 
+#[path = "evolution_personal_learning.rs"]
+mod personal_learning;
+#[path = "evolution_sentiment_validation.rs"]
+mod sentiment_validation;
+
+pub(crate) use personal_learning::{
+    is_loopback_url, record_real_conversation_sample_for_app, resolve_personal_learning_for_agent,
+};
+use personal_learning::now_ms;
+#[cfg(test)]
+use sentiment_validation::evaluate_sentiment_backtest_gates;
+use sentiment_validation::{
+    sentiment_validation_hash, validate_sentiment_changes_and_criteria, ALLOWED_SENTIMENT_STAGES,
+};
+
 const MAX_PROFILE_RULES: usize = 100;
 const MAX_RULE_CHARS: usize = 800;
 const MAX_REVIEW_CHARS: usize = 24_000;
 const MAX_STRATEGIES: usize = 100;
 const MAX_SUPPRESSED_KINDS: usize = 100;
-const EVOLUTION_SCHEMA_VERSION: i64 = 2;
+const MAX_PERSONAL_LEARNING_SAMPLES: usize = 500;
+const MAX_PERSONAL_LEARNING_VERSIONS: usize = 50;
+const MAX_PERSONAL_METHOD_CHARS: usize = 2_048;
+const DEFAULT_USER_SCOPE_ID: &str = "local-default";
+const EVOLUTION_SCHEMA_VERSION: i64 = 3;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub(crate) struct EvolutionSettings {
@@ -22,6 +41,20 @@ pub(crate) struct EvolutionSettings {
     pub review_trigger: String,
     pub retain_raw_conversation: bool,
     pub profile_version: i64,
+    #[serde(default)]
+    pub personal_learning_enabled: bool,
+    #[serde(default)]
+    pub learning_paused: bool,
+    #[serde(default)]
+    pub allow_remote_learning_llm: bool,
+    #[serde(default = "default_user_scope_id")]
+    pub user_scope_id: String,
+    #[serde(default)]
+    pub active_learning_version_id: Option<String>,
+}
+
+fn default_user_scope_id() -> String {
+    DEFAULT_USER_SCOPE_ID.to_string()
 }
 
 impl Default for EvolutionSettings {
@@ -33,8 +66,24 @@ impl Default for EvolutionSettings {
             review_trigger: "explicit".into(),
             retain_raw_conversation: false,
             profile_version: 0,
+            personal_learning_enabled: false,
+            learning_paused: false,
+            allow_remote_learning_llm: false,
+            user_scope_id: DEFAULT_USER_SCOPE_ID.into(),
+            active_learning_version_id: None,
         }
     }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub(crate) struct ActivePersonalLearning {
+    pub enabled: bool,
+    pub paused: bool,
+    pub allow_remote_learning_llm: bool,
+    pub user_scope_id: String,
+    pub version_id: Option<String>,
+    pub source_kind: Option<String>,
+    pub method_body: Option<String>,
 }
 
 fn evolution_path(app: &AppHandle) -> Result<PathBuf, String> {
@@ -109,9 +158,133 @@ fn initialize_schema(connection: &mut Connection) -> Result<(), String> {
              );
              INSERT OR IGNORE INTO sentiment_strategy_versions(strategy_id,version,payload_json,status,created_at)
                SELECT strategy_id,version,payload_json,status,created_at FROM sentiment_strategies;
+             CREATE TABLE IF NOT EXISTS personal_learning_samples(
+               sample_id TEXT PRIMARY KEY,
+               user_scope_id TEXT NOT NULL,
+               run_id TEXT NOT NULL,
+               conversation_id TEXT NOT NULL,
+               mode TEXT NOT NULL,
+               profile_id TEXT NOT NULL,
+               question_redacted TEXT NOT NULL,
+               tool_trajectory_json TEXT NOT NULL,
+               evidence_refs_json TEXT NOT NULL,
+               quality_signal_kind TEXT NOT NULL,
+               correction_text TEXT,
+               feedback_label TEXT,
+               created_at INTEGER NOT NULL
+             );
+             CREATE INDEX IF NOT EXISTS idx_pl_samples_scope_time
+               ON personal_learning_samples(user_scope_id, created_at);
+             CREATE TABLE IF NOT EXISTS personal_learning_versions(
+               version_id TEXT PRIMARY KEY,
+               user_scope_id TEXT NOT NULL,
+               profile_id TEXT NOT NULL,
+               base_prompt_version TEXT NOT NULL,
+               status TEXT NOT NULL,
+               source_kind TEXT NOT NULL,
+               method_body TEXT NOT NULL,
+               rule_ids_json TEXT NOT NULL,
+               train_sample_ids_json TEXT NOT NULL,
+               val_sample_ids_json TEXT NOT NULL,
+               split_strategy TEXT NOT NULL,
+               eval_summary_json TEXT NOT NULL,
+               gate_passed INTEGER NOT NULL,
+               gate_reasons_json TEXT NOT NULL,
+               remote_llm_used INTEGER NOT NULL DEFAULT 0,
+               created_at INTEGER NOT NULL,
+               applied_at INTEGER,
+               rolled_back_from TEXT
+             );
+             CREATE INDEX IF NOT EXISTS idx_pl_versions_scope_time
+               ON personal_learning_versions(user_scope_id, created_at DESC);
+             CREATE TABLE IF NOT EXISTS sentiment_validations(
+               validation_id TEXT PRIMARY KEY,
+               source_analysis_id TEXT NOT NULL,
+               market TEXT NOT NULL,
+               payload_hash TEXT NOT NULL,
+               stage TEXT NOT NULL,
+               date_range TEXT NOT NULL,
+               baseline_json TEXT NOT NULL,
+               candidate_json TEXT NOT NULL,
+               criteria_json TEXT NOT NULL,
+               changes_json TEXT NOT NULL,
+               passed INTEGER NOT NULL,
+               gate_reasons_json TEXT NOT NULL,
+               validation_tier TEXT NOT NULL,
+               formal_scoring_eligible INTEGER NOT NULL DEFAULT 0,
+               created_at INTEGER NOT NULL
+             );
             ",
         )
         .map_err(|error| error.to_string())?;
+    let mut existing_cols = HashSet::new();
+    {
+        let mut stmt = transaction
+            .prepare("PRAGMA table_info(evolution_settings)")
+            .map_err(|error| error.to_string())?;
+        let cols = stmt
+            .query_map([], |row| row.get::<_, String>(1))
+            .map_err(|error| error.to_string())?;
+        for col in cols {
+            existing_cols.insert(col.map_err(|error| error.to_string())?);
+        }
+    }
+    for (col, ddl) in [
+        (
+            "personal_learning_enabled",
+            "ALTER TABLE evolution_settings ADD COLUMN personal_learning_enabled INTEGER NOT NULL DEFAULT 0",
+        ),
+        (
+            "learning_paused",
+            "ALTER TABLE evolution_settings ADD COLUMN learning_paused INTEGER NOT NULL DEFAULT 0",
+        ),
+        (
+            "allow_remote_learning_llm",
+            "ALTER TABLE evolution_settings ADD COLUMN allow_remote_learning_llm INTEGER NOT NULL DEFAULT 0",
+        ),
+        (
+            "user_scope_id",
+            "ALTER TABLE evolution_settings ADD COLUMN user_scope_id TEXT NOT NULL DEFAULT 'local-default'",
+        ),
+        (
+            "active_learning_version_id",
+            "ALTER TABLE evolution_settings ADD COLUMN active_learning_version_id TEXT",
+        ),
+    ] {
+        if !existing_cols.contains(col) {
+            transaction
+                .execute(ddl, [])
+                .map_err(|error| error.to_string())?;
+        }
+    }
+    let mut rule_cols = HashSet::new();
+    {
+        let mut stmt = transaction
+            .prepare("PRAGMA table_info(evolution_rules)")
+            .map_err(|error| error.to_string())?;
+        let cols = stmt
+            .query_map([], |row| row.get::<_, String>(1))
+            .map_err(|error| error.to_string())?;
+        for col in cols {
+            rule_cols.insert(col.map_err(|error| error.to_string())?);
+        }
+    }
+    if !rule_cols.contains("user_scope_id") {
+        transaction
+            .execute(
+                "ALTER TABLE evolution_rules ADD COLUMN user_scope_id TEXT NOT NULL DEFAULT 'local-default'",
+                [],
+            )
+            .map_err(|error| error.to_string())?;
+    }
+    if version < 3 {
+        transaction
+            .execute(
+                "UPDATE evolution_settings SET personal_learning_enabled = CASE WHEN enabled != 0 THEN 1 ELSE personal_learning_enabled END WHERE id=1",
+                [],
+            )
+            .map_err(|error| error.to_string())?;
+    }
     transaction
         .pragma_update(None, "user_version", EVOLUTION_SCHEMA_VERSION)
         .map_err(|error| error.to_string())?;
@@ -136,7 +309,9 @@ impl EvolutionStore {
         self.connection
             .query_row(
                 "SELECT enabled,coach_mode,local_only,review_trigger,
-                        retain_raw_conversation,profile_version
+                        retain_raw_conversation,profile_version,
+                        personal_learning_enabled,learning_paused,
+                        allow_remote_learning_llm,user_scope_id,active_learning_version_id
                  FROM evolution_settings WHERE id=1",
                 [],
                 |row| {
@@ -147,6 +322,14 @@ impl EvolutionStore {
                         review_trigger: row.get(3)?,
                         retain_raw_conversation: row.get::<_, i64>(4)? != 0,
                         profile_version: row.get(5)?,
+                        personal_learning_enabled: row.get::<_, i64>(6)? != 0,
+                        learning_paused: row.get::<_, i64>(7)? != 0,
+                        allow_remote_learning_llm: row.get::<_, i64>(8)? != 0,
+                        user_scope_id: row
+                            .get::<_, Option<String>>(9)?
+                            .filter(|value| !value.trim().is_empty())
+                            .unwrap_or_else(default_user_scope_id),
+                        active_learning_version_id: row.get(10)?,
                     })
                 },
             )
@@ -155,19 +338,41 @@ impl EvolutionStore {
 
     fn update_settings(&self, value: &Value) -> Result<EvolutionSettings, String> {
         let current = self.settings()?;
+        let personal_learning_enabled = value
+            .get("personal_learning_enabled")
+            .and_then(Value::as_bool)
+            .or_else(|| value.get("enabled").and_then(Value::as_bool))
+            .unwrap_or(current.personal_learning_enabled);
         let enabled = value
             .get("enabled")
             .and_then(Value::as_bool)
-            .unwrap_or(current.enabled);
+            .unwrap_or(personal_learning_enabled);
         let coach_mode = value
             .get("coach_mode")
             .and_then(Value::as_bool)
-            .unwrap_or(current.coach_mode);
+            .unwrap_or(personal_learning_enabled);
+        let learning_paused = value
+            .get("learning_paused")
+            .and_then(Value::as_bool)
+            .unwrap_or(current.learning_paused);
+        let allow_remote_learning_llm = value
+            .get("allow_remote_learning_llm")
+            .and_then(Value::as_bool)
+            .unwrap_or(current.allow_remote_learning_llm);
+        let local_only = !allow_remote_learning_llm;
         self.connection
             .execute(
                 "UPDATE evolution_settings SET enabled=?1,coach_mode=?2,
-                 local_only=1,review_trigger='explicit',retain_raw_conversation=0 WHERE id=1",
-                params![enabled as i64, coach_mode as i64],
+                 local_only=?3,review_trigger='explicit',retain_raw_conversation=0,
+                 personal_learning_enabled=?4,learning_paused=?5,allow_remote_learning_llm=?6 WHERE id=1",
+                params![
+                    enabled as i64,
+                    coach_mode as i64,
+                    local_only as i64,
+                    personal_learning_enabled as i64,
+                    learning_paused as i64,
+                    allow_remote_learning_llm as i64
+                ],
             )
             .map_err(|error| error.to_string())?;
         self.settings()
@@ -481,99 +686,193 @@ impl EvolutionStore {
         self.connection.execute("INSERT OR REPLACE INTO evolution_reviews(review_id,run_id,conversation_id,status,payload_json,created_at) VALUES(?1,?2,?3,'draft',?4,?5)", params![id,payload.get("run_id").and_then(Value::as_str).unwrap_or(""),payload.get("conversation_id").and_then(Value::as_str),text,agent_ledger::current_epoch_millis()]).map_err(|error| error.to_string())?;
         Ok(())
     }
+}
 
-    fn save_strategy(&self, payload: &Value) -> Result<Value, String> {
-        let name = payload
-            .get("name")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
-            .ok_or("strategy name is required")?;
-        let stage = payload
-            .get("stage")
-            .and_then(Value::as_str)
-            .unwrap_or("证据不足");
-        if stage == "证据不足" {
-            return Err("insufficient-evidence strategies cannot be saved".into());
-        }
-        let evidence_ids = payload
-            .get("evidence_ids")
-            .and_then(Value::as_array)
-            .cloned()
-            .unwrap_or_default();
-        if evidence_ids.is_empty() {
-            return Err("strategies require evidence_ids".into());
-        }
-        let backtest = payload
-            .get("backtest")
-            .and_then(Value::as_object)
-            .ok_or("strategies require a backtest summary")?;
-        if backtest.get("passed").and_then(Value::as_bool) != Some(true) {
-            return Err("strategy backtest has not passed".into());
-        }
-        let allowed = [
-            "min_roe",
-            "max_pe",
-            "max_pb",
-            "min_market_cap_billion",
-            "min_deducted_net_profit_billion",
-            "min_deducted_net_profit_margin",
-            "min_deducted_net_profit_growth_rate",
-            "score_profile",
-            "limit",
-            "primary_limit",
-            "exploration_limit",
-        ];
-        for change in payload
-            .get("changes")
-            .and_then(Value::as_array)
-            .cloned()
-            .unwrap_or_default()
-        {
-            let field = change.get("field").and_then(Value::as_str).unwrap_or("");
-            if !allowed.contains(&field) {
-                return Err(format!("strategy field is not allowed: {field}"));
-            }
-            let ratio = change
-                .get("relative_change")
-                .and_then(Value::as_f64)
-                .unwrap_or(f64::NAN);
-            if !ratio.is_finite() || ratio.abs() > 0.2 {
-                return Err("strategy parameter change exceeds 20% bound".into());
-            }
-        }
-        let id = payload
-            .get("strategy_id")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|value| !value.is_empty() && value.len() <= 128)
-            .ok_or("strategy_id is required")?;
-        let transaction = self
-            .connection
-            .unchecked_transaction()
-            .map_err(|error| error.to_string())?;
-        let version: i64 = transaction.query_row(
-            "SELECT COALESCE(MAX(version),0)+1 FROM sentiment_strategy_versions WHERE strategy_id=?1",
-            [id], |row| row.get(0),
-        ).map_err(|error| error.to_string())?;
-        let now = agent_ledger::current_epoch_millis();
-        transaction
+impl EvolutionStore {
+    fn record_sentiment_validation(
+        &self,
+        source_analysis_id: &str,
+        market: &str,
+        stage: &str,
+        date_range: &str,
+        baseline: &Value,
+        candidate: &Value,
+        criteria: &Value,
+        changes: &[Value],
+        passed: bool,
+        gate_reasons: &[String],
+    ) -> Result<Value, String> {
+        let now = now_ms();
+        let payload_hash = sentiment_validation_hash(stage, changes, criteria);
+        let validation_id = format!("sv-{now}-{}", &payload_hash[..10]);
+        let validation_tier = "research_candidate_only";
+        let pit_notice = "当前本地缺少真实 PIT 历史情绪与历史行业成分快照；该验证仅用于情绪筛选研究候选，不改写正式评分权重。";
+        self.connection
             .execute(
-                "UPDATE sentiment_strategy_versions SET status='superseded' WHERE strategy_id=?1",
-                [id],
+                "INSERT INTO sentiment_validations(
+                    validation_id,source_analysis_id,market,payload_hash,stage,date_range,
+                    baseline_json,candidate_json,criteria_json,changes_json,
+                    passed,gate_reasons_json,validation_tier,formal_scoring_eligible,created_at
+                 ) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,0,?14)",
+                params![
+                    validation_id,
+                    source_analysis_id,
+                    market,
+                    payload_hash,
+                    stage,
+                    date_range,
+                    baseline.to_string(),
+                    candidate.to_string(),
+                    criteria.to_string(),
+                    json!(changes).to_string(),
+                    passed as i64,
+                    json!(gate_reasons).to_string(),
+                    validation_tier,
+                    now
+                ],
             )
             .map_err(|error| error.to_string())?;
-        transaction.execute(
-            "INSERT INTO sentiment_strategy_versions(strategy_id,version,payload_json,status,created_at) VALUES(?1,?2,?3,'active',?4)",
-            params![id,version,payload.to_string(),now],
-        ).map_err(|error| error.to_string())?;
-        transaction.execute(
-            "INSERT OR REPLACE INTO sentiment_strategies(strategy_id,name,stage,market_regime,payload_json,status,version,created_at,source_analysis_id) VALUES(?1,?2,?3,?4,?5,'active',?6,?7,?8)",
-            params![id,name,stage,payload.get("market_regime").and_then(Value::as_str),payload.to_string(),version,now,payload.get("source_analysis_id").and_then(Value::as_str)],
-        ).map_err(|error| error.to_string())?;
-        transaction.commit().map_err(|error| error.to_string())?;
-        Ok(json!({"strategy_id":id,"version":version,"status":"active"}))
+        Ok(json!({
+            "validation_id": validation_id,
+            "source_analysis_id": source_analysis_id,
+            "market": market,
+            "stage": stage,
+            "period": date_range,
+            "passed": passed,
+            "gate_reasons": gate_reasons,
+            "baseline": baseline,
+            "candidate": candidate,
+            "criteria": criteria,
+            "changes": changes,
+            "validation_tier": validation_tier,
+            "formal_scoring_eligible": false,
+            "pit_notice": pit_notice,
+            "created_at": now,
+        }))
     }
+}
+
+    impl EvolutionStore {
+        fn save_strategy(&self, payload: &Value) -> Result<Value, String> {
+            if payload.get("scoring_parameters").is_some() {
+                return Err("sentiment strategies cannot write formal scoring_parameters".into());
+            }
+            let name = payload
+                .get("name")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+                .ok_or("strategy name is required")?;
+            let stage = payload
+                .get("stage")
+                .and_then(Value::as_str)
+                .unwrap_or("证据不足");
+            if !ALLOWED_SENTIMENT_STAGES.contains(&stage) {
+                return Err("insufficient-evidence or unknown sentiment stage cannot be saved".into());
+            }
+            let evidence_ids: Vec<String> = payload
+                .get("evidence_ids")
+                .and_then(Value::as_array)
+                .map(|items| {
+                    items
+                        .iter()
+                        .filter_map(Value::as_str)
+                        .map(str::trim)
+                        .filter(|v| !v.is_empty())
+                        .map(str::to_string)
+                        .collect()
+                })
+                .unwrap_or_default();
+            if evidence_ids.is_empty() {
+                return Err("strategies require non-empty string evidence_ids".into());
+            }
+            let changes = payload
+                .get("changes")
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default();
+            let criteria_raw = payload.get("criteria").cloned().unwrap_or_else(|| json!({}));
+            let criteria = validate_sentiment_changes_and_criteria(
+                stage,
+                &changes,
+                None,
+                &criteria_raw,
+                false,
+            )?;
+
+            let validation_id = payload
+                .get("validation_id")
+                .and_then(Value::as_str)
+                .or_else(|| {
+                    payload
+                        .get("backtest")
+                        .and_then(|b| b.get("validation_id"))
+                        .and_then(Value::as_str)
+                })
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+                .ok_or("server-authoritative validation_id is required; client passed=true is not accepted")?;
+            let (stored_hash, stored_stage, stored_passed, stored_tier): (String, String, i64, String) =
+                self.connection
+                    .query_row(
+                        "SELECT payload_hash,stage,passed,validation_tier FROM sentiment_validations WHERE validation_id=?1",
+                        [validation_id],
+                        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+                    )
+                    .map_err(|_| "validation_id not found in server validation records".to_string())?;
+            if stored_passed == 0 {
+                return Err("server backtest validation did not pass".into());
+            }
+            let expected_hash = sentiment_validation_hash(stage, &changes, &criteria);
+            if stored_stage != stage || stored_hash != expected_hash {
+                return Err("strategy payload does not match the server-validated candidate".into());
+            }
+
+            let id = payload
+                .get("strategy_id")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|value| !value.is_empty() && value.len() <= 128)
+                .ok_or("strategy_id is required")?;
+            let mut persisted_payload = payload.clone();
+            if let Some(obj) = persisted_payload.as_object_mut() {
+                obj.insert("validation_id".to_string(), json!(validation_id));
+                obj.insert("validation_tier".to_string(), json!(stored_tier));
+                obj.insert("formal_scoring_eligible".to_string(), json!(false));
+            }
+            let transaction = self
+                .connection
+                .unchecked_transaction()
+                .map_err(|error| error.to_string())?;
+            let version: i64 = transaction.query_row(
+                "SELECT COALESCE(MAX(version),0)+1 FROM sentiment_strategy_versions WHERE strategy_id=?1",
+                [id], |row| row.get(0),
+            ).map_err(|error| error.to_string())?;
+            let now = agent_ledger::current_epoch_millis();
+            transaction
+                .execute(
+                    "UPDATE sentiment_strategy_versions SET status='superseded' WHERE strategy_id=?1",
+                    [id],
+                )
+                .map_err(|error| error.to_string())?;
+            transaction.execute(
+                "INSERT INTO sentiment_strategy_versions(strategy_id,version,payload_json,status,created_at) VALUES(?1,?2,?3,'active',?4)",
+                params![id,version,persisted_payload.to_string(),now],
+            ).map_err(|error| error.to_string())?;
+            transaction.execute(
+                "INSERT OR REPLACE INTO sentiment_strategies(strategy_id,name,stage,market_regime,payload_json,status,version,created_at,source_analysis_id) VALUES(?1,?2,?3,?4,?5,'active',?6,?7,?8)",
+                params![id,name,stage,persisted_payload.get("market_regime").and_then(Value::as_str),persisted_payload.to_string(),version,now,persisted_payload.get("source_analysis_id").and_then(Value::as_str)],
+            ).map_err(|error| error.to_string())?;
+            transaction.commit().map_err(|error| error.to_string())?;
+            Ok(json!({
+                "strategy_id": id,
+                "version": version,
+                "status": "active",
+                "validation_id": validation_id,
+                "validation_tier": stored_tier,
+                "formal_scoring_eligible": false
+            }))
+        }
 
     fn strategies(&self) -> Result<Value, String> {
         let mut statement = self.connection.prepare("SELECT strategy_id,name,stage,market_regime,payload_json,status,version,created_at,source_analysis_id FROM sentiment_strategies ORDER BY created_at DESC LIMIT ?1").map_err(|error| error.to_string())?;
@@ -651,7 +950,27 @@ impl EvolutionStore {
             [id], |row| row.get(0),
         ).map_err(|error| error.to_string())?;
         let mut rolled = payload.clone();
+        let rolled_stage = rolled
+            .get("stage")
+            .and_then(Value::as_str)
+            .unwrap_or("证据不足")
+            .to_string();
+        let rolled_changes = rolled
+            .get("changes")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        let rolled_criteria = rolled.get("criteria").cloned().unwrap_or_else(|| json!({}));
+        validate_sentiment_changes_and_criteria(&rolled_stage, &rolled_changes, None, &rolled_criteria, true)?;
         rolled["rolled_back_from"] = json!(version);
+        let rolled_name = rolled
+            .get("name")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+            .map(str::to_string);
+        let rolled_regime = rolled.get("market_regime").and_then(Value::as_str).map(str::to_string);
+        let rolled_analysis = rolled.get("source_analysis_id").and_then(Value::as_str).map(str::to_string);
         let now = agent_ledger::current_epoch_millis();
         transaction
             .execute(
@@ -664,8 +983,11 @@ impl EvolutionStore {
             params![id,next,rolled.to_string(),now],
         ).map_err(|error| error.to_string())?;
         let changed = transaction.execute(
-            "UPDATE sentiment_strategies SET payload_json=?1,version=?2,status='active',created_at=?3 WHERE strategy_id=?4",
-            params![rolled.to_string(),next,now,id],
+            "UPDATE sentiment_strategies
+             SET name=COALESCE(?1,name), stage=?2, market_regime=?3, source_analysis_id=?4,
+                 payload_json=?5, version=?6, status='active', created_at=?7
+             WHERE strategy_id=?8",
+            params![rolled_name, rolled_stage, rolled_regime, rolled_analysis, rolled.to_string(), next, now, id],
         ).map_err(|error| error.to_string())?;
         if changed == 0 {
             return Err("strategy not found".into());
@@ -824,6 +1146,29 @@ pub(crate) fn api_evolution_settings(
     app: AppHandle,
     payload: Option<Value>,
 ) -> Result<Value, String> {
+    if let Some(op) = payload
+        .as_ref()
+        .and_then(|value| value.get("op"))
+        .and_then(Value::as_str)
+    {
+        return match op {
+            "personal_learning_state" => personal_learning::handle_personal_learning_state(app, payload),
+            "personal_learning_feedback" => personal_learning::handle_personal_learning_feedback(
+                app,
+                payload.unwrap_or_else(|| json!({})),
+            ),
+            "personal_learning_evaluate" => {
+                personal_learning::handle_personal_learning_evaluate(app, payload)
+            }
+            "personal_learning_version_action" => {
+                personal_learning::handle_personal_learning_version_action(
+                    app,
+                    payload.unwrap_or_else(|| json!({})),
+                )
+            }
+            _ => Err(format!("unknown evolution op: {op}")),
+        };
+    }
     with_store(&app, |store| {
         Ok(json!(match payload
             .as_ref()
@@ -899,7 +1244,13 @@ pub(crate) fn api_evolution_unsuppress_kind(
     with_store(&app, |store| store.unsuppress_kind(kind))
 }
 #[tauri::command]
-pub(crate) fn api_sentiment_strategy_save(app: AppHandle, payload: Value) -> Result<Value, String> {
+pub(crate) async fn api_sentiment_strategy_save(
+    app: AppHandle,
+    payload: Value,
+) -> Result<Value, String> {
+    if payload.get("op").and_then(Value::as_str) == Some("validate") {
+        return sentiment_validation::validate_sentiment_strategy(app, payload).await;
+    }
     with_store(&app, |store| store.save_strategy(&payload))
 }
 #[tauri::command]
@@ -1001,18 +1352,118 @@ mod tests {
     fn strategy_save_requires_evidence_backtest_and_bounded_fields() {
         let p = path("strategy");
         let s = EvolutionStore::open(&p).unwrap();
-        let base = json!({"strategy_id":"s1","name":"降温策略","stage":"降温","evidence_ids":["E1"],"backtest":{"passed":true},"changes":[{"field":"max_pe","relative_change":-0.2}]});
-        assert!(s.save_strategy(&base).is_ok());
-        let mut bad = base.clone();
+        let changes = vec![json!({"field":"max_pe","before":25.0,"after":20.0,"relative_change":-0.2})];
+        let criteria = json!({"max_pe": 20.0});
+        // Client-forged passed:true without server validation_id must fail closed.
+        let forged = json!({"strategy_id":"s1","name":"降温策略","stage":"降温","evidence_ids":["E1"],"criteria":criteria,"backtest":{"passed":true},"changes":changes});
+        assert!(s.save_strategy(&forged).is_err());
+
+        // Multi-metric server gate rejects empty holdings and return regressions.
+        let (empty_pass, _) = evaluate_sentiment_backtest_gates(
+            &json!({"returned": 10, "max_drawdown": -0.15, "total_return": 0.10, "excess_return": 0.02}),
+            &json!({"returned": 0, "max_drawdown": 0.0, "total_return": 0.0, "excess_return": 0.0}),
+        );
+        assert!(!empty_pass);
+        let (ret_drop_pass, _) = evaluate_sentiment_backtest_gates(
+            &json!({"returned": 10, "max_drawdown": -0.15, "total_return": 0.12, "excess_return": 0.04}),
+            &json!({"returned": 8, "max_drawdown": -0.10, "total_return": 0.05, "excess_return": -0.01}),
+        );
+        assert!(!ret_drop_pass);
+
+        // Server-recorded passing validation succeeds and binds formal_scoring_eligible=false.
+        let baseline_ok = json!({"returned": 10, "max_drawdown": -0.15, "total_return": 0.10, "excess_return": 0.02});
+        let candidate_ok = json!({"returned": 8, "max_drawdown": -0.12, "total_return": 0.11, "excess_return": 0.03});
+        let (ok, reasons) = evaluate_sentiment_backtest_gates(&baseline_ok, &candidate_ok);
+        assert!(ok, "expected multi-metric pass: {reasons:?}");
+        let validation = s
+            .record_sentiment_validation(
+                "analysis-1",
+                "cn",
+                "降温",
+                "20260101—20260630",
+                &baseline_ok,
+                &candidate_ok,
+                &criteria,
+                &changes,
+                ok,
+                &reasons,
+            )
+            .unwrap();
+        let vid = validation["validation_id"].as_str().unwrap().to_string();
+        let valid = json!({"strategy_id":"s1","name":"降温策略","stage":"降温","evidence_ids":["E1"],"criteria":criteria,"validation_id":vid,"changes":changes});
+        let saved = s.save_strategy(&valid).unwrap();
+        assert_eq!(saved["formal_scoring_eligible"], false);
+        assert_eq!(saved["validation_tier"], "research_candidate_only");
+
+        // Integer field `limit` stays an integer (not float) so BacktestRequest/ScreenCriteria deserializes cleanly,
+        // and validate->save hash matches even if client passes extra display fields in `changes`.
+        let limit_changes = vec![json!({"field":"limit","before":20,"after":18,"relative_change":-0.1,"reason":"收紧"})];
+        let limit_criteria = validate_sentiment_changes_and_criteria(
+            "过热",
+            &limit_changes,
+            Some(&json!({"limit": 20})),
+            &json!({"limit": 18}),
+            false,
+        )
+        .unwrap();
+        assert_eq!(limit_criteria["limit"], json!(18));
+        assert!(serde_json::from_value::<stock_optimizer_core::ScreenCriteria>(limit_criteria.clone()).is_ok());
+        let limit_val = s
+            .record_sentiment_validation(
+                "analysis-2",
+                "cn",
+                "过热",
+                "20260101—20260630",
+                &baseline_ok,
+                &candidate_ok,
+                &limit_criteria,
+                &limit_changes,
+                true,
+                &[],
+            )
+            .unwrap();
+        let save_with_extra_change_key = json!({
+            "strategy_id": "s-limit",
+            "name": "过热收紧",
+            "stage": "过热",
+            "evidence_ids": ["E1"],
+            "criteria": {"limit": 18},
+            "validation_id": limit_val["validation_id"],
+            "changes": [{"field":"limit","before":20,"after":18,"relative_change":-0.1,"relativeChange":-0.1,"reason":"收紧"}]
+        });
+        assert!(s.save_strategy(&save_with_extra_change_key).is_ok());
+
+        let mut bad = valid.clone();
         bad["changes"][0]["field"] = json!("market_scope");
         assert!(s.save_strategy(&bad).is_err());
+        let mut bad_weights = valid.clone();
+        bad_weights["scoring_parameters"] = json!({"modes": {}});
+        assert!(s.save_strategy(&bad_weights).is_err());
         let _ = std::fs::remove_file(p);
     }
     #[test]
     fn strategy_versions_and_rollback_create_a_new_version() {
         let p = path("versions");
         let s = EvolutionStore::open(&p).unwrap();
-        let base = json!({"strategy_id":"s1","name":"v1","stage":"降温","evidence_ids":["E1"],"backtest":{"passed":true},"changes":[]});
+        let changes = vec![json!({"field":"max_pe","before":25.0,"after":20.0,"relative_change":-0.2})];
+        let criteria = json!({"max_pe": 20.0});
+        let ok_metrics = json!({"returned": 10, "max_drawdown": -0.12, "total_return": 0.10, "excess_return": 0.02});
+        let validation = s
+            .record_sentiment_validation(
+                "analysis-v1",
+                "cn",
+                "降温",
+                "20260101—20260630",
+                &ok_metrics,
+                &ok_metrics,
+                &criteria,
+                &changes,
+                true,
+                &[],
+            )
+            .unwrap();
+        let vid = validation["validation_id"].as_str().unwrap().to_string();
+        let base = json!({"strategy_id":"s1","name":"v1","stage":"降温","evidence_ids":["E1"],"criteria":criteria,"validation_id":vid,"changes":changes});
         assert!(s.save_strategy(&base).is_ok());
         let mut next = base.clone();
         next["name"] = json!("v2");
@@ -1025,6 +1476,8 @@ mod tests {
         assert_eq!(versions[0]["status"], "active");
         assert_eq!(versions[1]["status"], "superseded");
         assert!(s.rollback_strategy("s1", 1).is_ok());
+        let strategies = s.strategies().unwrap();
+        assert_eq!(strategies["items"][0]["name"], "v1");
         assert_eq!(
             s.strategy_versions("s1").unwrap()["items"]
                 .as_array()
@@ -1193,4 +1646,5 @@ mod tests {
         );
         let _ = std::fs::remove_file(p);
     }
+
 }

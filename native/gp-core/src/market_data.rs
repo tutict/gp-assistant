@@ -50,6 +50,10 @@ pub struct StockItem {
     pub deducted_net_profit_margin: Option<f64>,
     #[serde(default)]
     pub deducted_net_profit_growth_rate: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub institution_buy_ratio: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub institution_sell_ratio: Option<f64>,
     #[serde(default)]
     pub change_pct: Option<f64>,
     #[serde(default)]
@@ -82,6 +86,8 @@ impl Default for StockItem {
             deducted_net_profit_billion: None,
             deducted_net_profit_margin: None,
             deducted_net_profit_growth_rate: None,
+            institution_buy_ratio: None,
+            institution_sell_ratio: None,
             change_pct: None,
             volume: None,
             amount: None,

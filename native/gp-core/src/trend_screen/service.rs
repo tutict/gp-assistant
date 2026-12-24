@@ -1,11 +1,11 @@
 use crate::data_source::{CoreDataSet, MarketDataSource, StaticDataSource};
-use crate::dates::capital_trade_date;
+use crate::dates::{capital_trade_date, parse_date};
 use crate::demo_data::MockDataSource;
 use crate::error::CoreResult;
 use crate::market_data::StockItem;
 use crate::numeric::round6;
 use crate::screening::criteria::deducted_profit_rule_notes;
-use crate::screening::service::screen_candidate_pool;
+use crate::screening::service::{screen_candidate_pool, screen_candidate_pool_with_evidence};
 use crate::trend::indicators::trend_notes;
 use crate::trend::service::trend_with_source;
 use crate::trend::types::TrendIndicatorRequest;
@@ -37,12 +37,29 @@ pub fn trend_screen_candidate_codes(
         .collect()
 }
 
+const TREND_WARMUP_CALENDAR_DAYS: i64 = 210;
+
+fn trend_warmup_start_date(start_date: &str, end_date: &str) -> String {
+    let Ok(end) = parse_date(end_date) else {
+        return start_date.to_string();
+    };
+    let warmup = end - chrono::Duration::days(TREND_WARMUP_CALENDAR_DAYS);
+    match parse_date(start_date) {
+        Ok(requested) if requested <= warmup => start_date.to_string(),
+        _ => warmup.format("%Y%m%d").to_string(),
+    }
+}
+
 pub fn trend_screen_with_source(
     source: &impl MarketDataSource,
     request: &TrendScreenRequest,
 ) -> CoreResult<TrendScreenResult> {
     let universe = source.stocks()?;
-    let candidate_pool = screen_candidate_pool(&universe, &request.criteria, request.limit);
+    let (candidate_pool, institution_rule_notes) =
+        screen_candidate_pool_with_evidence(universe, &request.criteria, request.limit, |code| {
+            source.get_capital_evidence(code)
+        });
+    let warmup_start_date = trend_warmup_start_date(&request.start_date, &request.end_date);
     let mut items = Vec::new();
     let mut skipped = 0_usize;
     let mut outdated = Vec::new();
@@ -50,9 +67,9 @@ pub fn trend_screen_with_source(
     for candidate in &candidate_pool {
         let trend_request = TrendIndicatorRequest {
             code: candidate.stock.code.clone(),
-            start_date: request.start_date.clone(),
+            start_date: warmup_start_date.clone(),
             end_date: request.end_date.clone(),
-            series_limit: 60,
+            series_limit: 120,
         };
         let Ok(analysis) = trend_with_source(source, &trend_request) else {
             skipped += 1;
@@ -107,7 +124,8 @@ pub fn trend_screen_with_source(
     items.sort_by(|left, right| right.final_score.total_cmp(&left.final_score));
     items.truncate(request.limit.clamp(1, 100));
     let mut notes = trend_notes();
-    notes.extend(deducted_profit_rule_notes(&universe, &request.criteria));
+    notes.extend(deducted_profit_rule_notes(universe, &request.criteria));
+    notes.extend(institution_rule_notes);
     if !outdated.is_empty() {
         notes.push(format!(
             "{} 只候选的日线落后行情，未使用旧指标参与当前趋势排名。",

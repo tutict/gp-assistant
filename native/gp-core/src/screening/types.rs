@@ -22,6 +22,8 @@ pub struct ScreenCriteria {
     pub industry: Option<String>,
     #[serde(default)]
     pub market_scope: Option<String>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub require_institution_buy_ratio_gt_sell_ratio: bool,
     #[serde(default)]
     pub include_st: bool,
     #[serde(default = "default_screen_limit")]
@@ -46,6 +48,7 @@ impl Default for ScreenCriteria {
             min_deducted_net_profit_growth_rate: None,
             industry: None,
             market_scope: None,
+            require_institution_buy_ratio_gt_sell_ratio: false,
             include_st: false,
             limit: default_screen_limit(),
             sort_by: default_sort_by(),
@@ -184,6 +187,10 @@ pub struct SelectionExplanation {
 
 fn default_screen_limit() -> usize {
     10
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
 }
 
 fn default_sort_by() -> String {

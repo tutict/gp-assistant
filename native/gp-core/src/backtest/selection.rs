@@ -4,12 +4,13 @@ use crate::backtest::request::{
     adaptive_backtest_requested_mode, backtest_scoring_parameters, is_adaptive_backtest,
     normalize_backtest_source, BacktestRequest,
 };
+use crate::capital_evidence::CapitalEvidenceResult;
 use crate::dates::parse_date;
 use crate::error::{CoreError, CoreResult};
 use crate::market_data::{normalize_stock_code, HistoryBar, StockFactorSnapshot, StockItem};
 use crate::screening::criteria::matches_stock;
 use crate::screening::scoring::score_stock;
-use crate::screening::service::screen_stocks;
+use crate::screening::service::screen_stocks_with_evidence;
 use crate::screening::types::ScreenedStock;
 use chrono::NaiveDate;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -276,6 +277,8 @@ fn apply_factor_snapshot(
         deducted_net_profit_billion: finite(snapshot.deducted_net_profit_billion),
         deducted_net_profit_margin: finite(snapshot.deducted_net_profit_margin),
         deducted_net_profit_growth_rate: finite(snapshot.deducted_net_profit_growth_rate),
+        institution_buy_ratio: None,
+        institution_sell_ratio: None,
         change_pct: finite(snapshot.change_pct),
         volume: finite(snapshot.volume),
         amount: finite(snapshot.amount),
@@ -285,19 +288,34 @@ fn apply_factor_snapshot(
     }
 }
 
-pub(super) fn selected_backtest_items(
+pub(super) fn selected_backtest_items_with_evidence<F>(
     universe: &[StockItem],
     request: &BacktestRequest,
-) -> (Vec<ScreenedStock>, Vec<String>) {
-    selected_backtest_items_from_universe(universe, request)
+    evidence_for: F,
+) -> (Vec<ScreenedStock>, Vec<String>)
+where
+    F: FnMut(&str) -> Option<CapitalEvidenceResult>,
+{
+    selected_backtest_items_from_universe_with_evidence(universe, request, evidence_for)
 }
 
 fn selected_backtest_items_from_universe(
     universe: &[StockItem],
     request: &BacktestRequest,
 ) -> (Vec<ScreenedStock>, Vec<String>) {
+    selected_backtest_items_from_universe_with_evidence(universe, request, |_| None)
+}
+
+fn selected_backtest_items_from_universe_with_evidence<F>(
+    universe: &[StockItem],
+    request: &BacktestRequest,
+    evidence_for: F,
+) -> (Vec<ScreenedStock>, Vec<String>)
+where
+    F: FnMut(&str) -> Option<CapitalEvidenceResult>,
+{
     if normalize_backtest_source(&request.source) != "watchlist" {
-        let screened = screen_stocks(universe, &request.criteria);
+        let screened = screen_stocks_with_evidence(universe, &request.criteria, evidence_for);
         return (
             screened
                 .items

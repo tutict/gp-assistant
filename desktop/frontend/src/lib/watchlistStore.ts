@@ -75,6 +75,20 @@ export function filterWatchlistByMarket(values: WatchlistItem[], market: "cn" | 
   });
 }
 
+function isHkWatchlistCode(code: string): boolean {
+  return normalizeStockCode(code).endsWith(".HK");
+}
+
+export function mergeMarketWatchlist(
+  allItems: WatchlistItem[],
+  market: "cn" | "hk",
+  nextMarketItems: WatchlistItem[],
+): WatchlistItem[] {
+  const preserved = allItems.filter((item) => (market === "hk" ? !isHkWatchlistCode(item.code) : isHkWatchlistCode(item.code)));
+  const scopedNext = filterWatchlistByMarket(normalizeWatchlist(nextMarketItems, allItems), market);
+  return [...scopedNext, ...preserved];
+}
+
 export function loadLocalWatchlistSnapshot(): WatchlistItem[] {
   try {
     const parsed: unknown = JSON.parse(localStorage.getItem(WATCHLIST_KEY) || "[]");
@@ -277,5 +291,16 @@ export function createPersistentWatchlistSetter(setter: WatchlistSetter): Watchl
     publish("saving");
     setter(items);
     void start();
+  };
+}
+
+export function createPersistentMarketWatchlistSetter(
+  setter: WatchlistSetter,
+  market: "cn" | "hk",
+): WatchlistSetter {
+  const applyAll = createPersistentWatchlistSetter(setter);
+  return (nextMarketItems) => {
+    initialize();
+    applyAll(mergeMarketWatchlist(items, market, nextMarketItems));
   };
 }

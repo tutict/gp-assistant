@@ -1,4 +1,4 @@
-import { ArrowUpRight, FileSearch, History, LoaderCircle, Menu, PanelLeftClose, PanelLeftOpen, Plus, RefreshCw, Search, Send, Settings2, Square, Trash2 } from "lucide-react";
+import { ArrowUpRight, FileSearch, History, LoaderCircle, Menu, MessageSquareWarning, PanelLeftClose, PanelLeftOpen, Plus, RefreshCw, Search, Send, Settings2, Square, ThumbsUp, Trash2 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { AgentResult, AgentStreamEvent, LlmSettings, StockRowView, WatchlistItem } from "../../types";
 import { buildTauriAgentPayload, getTauriInvoke, getTauriListen, isTauriRuntime } from "../../lib/tauri";
@@ -14,7 +14,7 @@ import { AgentResultView } from "./AgentResultView";
 import { AgentRunDrawer } from "./AgentRunDrawer";
 import { LlmSettingsPanel } from "./LlmSettingsPanel";
 import { IconButton } from "../ui/IconButton";
-import { createEvolutionReview, extractEvolutionEvidenceIds, type EvolutionReview } from "../../lib/evolution";
+import { createEvolutionReview, extractEvolutionEvidenceIds, recordPersonalLearningFeedback, type EvolutionReview } from "../../lib/evolution";
 import { EvolutionReviewCard } from "./EvolutionReviewCard";
 
 interface AgentPanelProps {
@@ -389,6 +389,42 @@ export function AgentPanel({ llmSettings, onLlmSettingsChange, watchlist, onWatc
       })
       .finally(() => setRetryingLedgerDeletions(false));
   }, [failedLedgerDeletionIds, retryingLedgerDeletions]);
+
+  const [feedbackNoticeByRun, setFeedbackNoticeByRun] = useState<Record<string, string>>({});
+  const [correctionDraft, setCorrectionDraft] = useState<{ runId: string; index: number; text: string } | null>(null);
+
+  const submitQuickFeedback = useCallback(async (
+    message: ChatMessage,
+    messageIndex: number,
+    feedback: "positive" | "correction",
+    correctionText?: string,
+  ) => {
+    if (!activeConversation || !message.runId) return;
+    const previous = activeConversation.messages[messageIndex - 1];
+    const evidenceRefs = message.result ? extractEvolutionEvidenceIds(message.result) : [];
+    try {
+      await recordPersonalLearningFeedback({
+        run_id: message.runId,
+        conversation_id: activeConversation.id,
+        mode: activeConversation.mode,
+        profile_id: message.result?.harness?.profile_id || undefined,
+        feedback,
+        correction_text: correctionText,
+        question: previous?.role === "user" ? previous.content : "",
+        evidence_refs: evidenceRefs,
+      });
+      setFeedbackNoticeByRun((prev) => ({
+        ...prev,
+        [message.runId!]: feedback === "correction" ? "已记录纠偏并纳入个人学习验证" : "已记录正向反馈",
+      }));
+      if (feedback === "correction") setCorrectionDraft(null);
+    } catch (cause) {
+      setFeedbackNoticeByRun((prev) => ({
+        ...prev,
+        [message.runId!]: cause instanceof Error ? cause.message : String(cause),
+      }));
+    }
+  }, [activeConversation]);
 
   const openEvolutionReview = useCallback(async (message: ChatMessage, messageIndex: number) => {
     if (!activeConversation || !message.runId || !message.result) return;
@@ -875,9 +911,28 @@ export function AgentPanel({ llmSettings, onLlmSettingsChange, watchlist, onWatc
                   <>
                     <IconButton className="agent-message-replay" onClick={(event) => openRunReplay(msg.runId!, event.currentTarget)} label="运行记录" title="运行记录" icon={<FileSearch size={15} aria-hidden="true" />} />
                     <IconButton className="agent-message-review" onClick={() => void openEvolutionReview(msg, i)} label="复盘本次研究" title="复盘本次研究" icon={<History size={15} aria-hidden="true" />} />
+                    <IconButton className="agent-message-review" onClick={() => void submitQuickFeedback(msg, i, "positive")} label="标记回答有帮助" title="标记回答有帮助（计入个人学习反馈）" icon={<ThumbsUp size={15} aria-hidden="true" />} />
+                    <IconButton className="agent-message-review" onClick={() => setCorrectionDraft({ runId: msg.runId!, index: i, text: "" })} label="记录对话纠偏" title="记录对话纠偏（用于个人学习候选）" icon={<MessageSquareWarning size={15} aria-hidden="true" />} />
                   </>
                 )}
               </div>
+              {msg.runId && feedbackNoticeByRun[msg.runId] && (
+                <p className="evolution-note" role="status">{feedbackNoticeByRun[msg.runId]}</p>
+              )}
+              {msg.runId && correctionDraft?.runId === msg.runId && (
+                <div className="evolution-rule">
+                  <textarea
+                    aria-label="输入个人学习纠偏说明"
+                    placeholder="说明哪里需要改进（如：先对比现金流再看估值、注明口径日期）"
+                    value={correctionDraft.text}
+                    onChange={(event) => setCorrectionDraft({ ...correctionDraft, text: event.currentTarget.value })}
+                  />
+                  <div className="evolution-rule-actions">
+                    <button type="button" disabled={!correctionDraft.text.trim()} onClick={() => void submitQuickFeedback(msg, i, "correction", correctionDraft.text)}>提交纠偏</button>
+                    <button type="button" onClick={() => setCorrectionDraft(null)}>取消</button>
+                  </div>
+                </div>
+              )}
               <div className="agent-message-body">
                 {msg.result ? (
                   <AgentResultView result={msg.result} reply={msg.content} watchlist={watchlist} onToggleWatchlist={toggleWatchlist} />

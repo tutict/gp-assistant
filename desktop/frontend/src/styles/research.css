@@ -2628,7 +2628,6 @@
 .research-event-section > .research-section-heading { margin-bottom: var(--space-2); }
 .research-event-section > .research-section-heading > div > span { font-size: var(--research-heading); font-weight: 600; }
 .research-workspace .research-event-list { padding-left: 0; }
-.research-workspace .research-event-list::before { content: none; }
 .research-workspace .research-event-group { padding: 0; margin: 0 0 var(--space-6); grid-template-columns: minmax(0, 1fr); border: 0; border-radius: 0; background: transparent; }
 .research-workspace .research-event-group > header {
   justify-content: flex-start;

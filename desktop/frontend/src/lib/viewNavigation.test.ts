@@ -12,6 +12,25 @@ describe("view navigation", () => {
     expect(second).toEqual({ source: "watchlist", requestId: 2 });
   });
 
+  it("keeps request IDs strictly increasing after a prior request is consumed to null", () => {
+    const first = nextBacktestRouteRequest(null, "criteria", undefined, {
+      ...DEFAULT_FILTER_CRITERIA,
+      industry: "银行",
+    });
+    const cleared = consumeBacktestRouteRequest(first, first.requestId);
+    expect(cleared).toBeNull();
+
+    const second = nextBacktestRouteRequest(
+      cleared,
+      "criteria",
+      undefined,
+      { ...DEFAULT_FILTER_CRITERIA, industry: "传媒" },
+      first.requestId,
+    );
+    expect(second.requestId).toBe(2);
+    expect(second.criteriaSnapshot?.industry).toBe("传媒");
+  });
+
   it("only consumes the route request that the panel actually applied", () => {
     const current = { source: "watchlist" as const, requestId: 2 };
 

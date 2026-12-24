@@ -1,11 +1,15 @@
+use crate::capital_evidence::CapitalEvidenceResult;
 use crate::data_source::{CoreDataSet, MarketDataSource, StaticDataSource};
-use crate::demo_data::{mock_stocks, MockDataSource};
+use crate::demo_data::MockDataSource;
 use crate::error::CoreResult;
 use crate::market_data::StockItem;
 use crate::screening::classification::{
     board_group_for_stock, board_rank, concept_rank, concept_sector_group_for_stock,
 };
-use crate::screening::criteria::{deducted_profit_rule_notes, matches_stock};
+use crate::screening::criteria::{
+    deducted_profit_rule_notes, institution_buy_gt_sell_verdict, institution_buy_ratio_rule_note,
+    matches_stock_with_evidence, stock_has_valid_institution_ratios,
+};
 use crate::screening::grouping::{
     primary_screen_items, screen_result_groups, sort_screened, POTENTIAL_SCORE_THRESHOLD,
 };
@@ -21,8 +25,8 @@ pub fn screen_with_mock(criteria: &ScreenCriteria) -> ScreenResult {
 }
 
 pub fn sector_screen_with_mock(request: &SectorScreenRequest) -> SectorScreenResult {
-    let universe = mock_stocks();
-    sector_screen_stocks(&universe, request)
+    sector_screen_with_source(&MockDataSource, request)
+        .expect("mock data source should be valid")
 }
 
 pub fn screen_with_data(data: &CoreDataSet, criteria: &ScreenCriteria) -> CoreResult<ScreenResult> {
@@ -35,7 +39,9 @@ pub fn screen_with_source(
     criteria: &ScreenCriteria,
 ) -> CoreResult<ScreenResult> {
     let universe = source.stocks()?;
-    Ok(screen_stocks(&universe, criteria))
+    Ok(screen_stocks_with_evidence(universe, criteria, |code| {
+        source.get_capital_evidence(code)
+    }))
 }
 
 pub fn sector_screen_with_data(
@@ -43,14 +49,34 @@ pub fn sector_screen_with_data(
     request: &SectorScreenRequest,
 ) -> CoreResult<SectorScreenResult> {
     let source = StaticDataSource::new(data);
+    sector_screen_with_source(&source, request)
+}
+
+pub fn sector_screen_with_source(
+    source: &impl MarketDataSource,
+    request: &SectorScreenRequest,
+) -> CoreResult<SectorScreenResult> {
     let universe = source.stocks()?;
-    Ok(sector_screen_stocks(&universe, request))
+    Ok(sector_screen_stocks_with_evidence(universe, request, |code| {
+        source.get_capital_evidence(code)
+    }))
 }
 
 pub fn sector_screen_stocks(
     universe: &[StockItem],
     request: &SectorScreenRequest,
 ) -> SectorScreenResult {
+    sector_screen_stocks_with_evidence(universe, request, |_| None)
+}
+
+fn sector_screen_stocks_with_evidence<F>(
+    universe: &[StockItem],
+    request: &SectorScreenRequest,
+    mut evidence_for: F,
+) -> SectorScreenResult
+where
+    F: FnMut(&str) -> Option<CapitalEvidenceResult>,
+{
     let max_sectors = request.max_sectors.clamp(1, 50);
     let per_sector_limit = request.per_sector_limit.clamp(1, 50);
     let min_sector_candidates = request.min_sector_candidates.clamp(1, 500);
@@ -58,9 +84,24 @@ pub fn sector_screen_stocks(
     let board_mode = matches!(group_by.as_str(), "board" | "market" | "market_board");
     let mut screened = Vec::new();
     let mut notes = deducted_profit_rule_notes(universe, &request.criteria);
+    let mut with_institution_metrics = 0_usize;
 
     for stock in universe {
-        let Some(reasons) = matches_stock(stock, &request.criteria) else {
+        let evidence = if request.criteria.require_institution_buy_ratio_gt_sell_ratio
+            && !stock_has_valid_institution_ratios(stock)
+        {
+            evidence_for(&stock.code)
+        } else {
+            None
+        };
+        if request.criteria.require_institution_buy_ratio_gt_sell_ratio
+            && institution_buy_gt_sell_verdict(stock, evidence.as_ref()).is_some()
+        {
+            with_institution_metrics += 1;
+        }
+        let Some(reasons) =
+            matches_stock_with_evidence(stock, &request.criteria, evidence.as_ref())
+        else {
             continue;
         };
         screened.push(score_stock(
@@ -68,6 +109,13 @@ pub fn sector_screen_stocks(
             &reasons,
             &request.criteria.score_profile,
         ));
+    }
+    if let Some(note) = institution_buy_ratio_rule_note(
+        with_institution_metrics,
+        universe.len(),
+        request.criteria.require_institution_buy_ratio_gt_sell_ratio,
+    ) {
+        notes.push(note);
     }
     sort_screened(&mut screened, &request.criteria);
 
@@ -164,14 +212,45 @@ pub fn sector_screen_stocks(
 }
 
 pub fn screen_stocks(universe: &[StockItem], criteria: &ScreenCriteria) -> ScreenResult {
+    screen_stocks_with_evidence(universe, criteria, |_| None)
+}
+
+pub(crate) fn screen_stocks_with_evidence<F>(
+    universe: &[StockItem],
+    criteria: &ScreenCriteria,
+    mut evidence_for: F,
+) -> ScreenResult
+where
+    F: FnMut(&str) -> Option<CapitalEvidenceResult>,
+{
     let mut screened = Vec::new();
-    let notes = deducted_profit_rule_notes(universe, criteria);
+    let mut notes = deducted_profit_rule_notes(universe, criteria);
+    let mut with_institution_metrics = 0_usize;
 
     for stock in universe {
-        let Some(reasons) = matches_stock(stock, criteria) else {
+        let evidence = if criteria.require_institution_buy_ratio_gt_sell_ratio
+            && !stock_has_valid_institution_ratios(stock)
+        {
+            evidence_for(&stock.code)
+        } else {
+            None
+        };
+        if criteria.require_institution_buy_ratio_gt_sell_ratio
+            && institution_buy_gt_sell_verdict(stock, evidence.as_ref()).is_some()
+        {
+            with_institution_metrics += 1;
+        }
+        let Some(reasons) = matches_stock_with_evidence(stock, criteria, evidence.as_ref()) else {
             continue;
         };
         screened.push(score_stock(stock, &reasons, &criteria.score_profile));
+    }
+    if let Some(note) = institution_buy_ratio_rule_note(
+        with_institution_metrics,
+        universe.len(),
+        criteria.require_institution_buy_ratio_gt_sell_ratio,
+    ) {
+        notes.push(note);
     }
 
     apply_industry_relative_scores(&mut screened, &criteria.score_profile);
@@ -180,7 +259,6 @@ pub fn screen_stocks(universe: &[StockItem], criteria: &ScreenCriteria) -> Scree
     let limit = criteria.limit.clamp(1, 200);
     let (items, promoted) = primary_screen_items(&screened, criteria, limit);
     let groups = screen_result_groups(&screened);
-    let mut notes = notes;
     if promoted {
         notes.push("基准为候选池买入持有等权曲线，用于衡量调仓与成本后的超额收益。".to_string());
     }
@@ -202,8 +280,26 @@ pub(crate) fn screen_candidate_pool(
     criteria: &ScreenCriteria,
     requested_limit: usize,
 ) -> Vec<ScreenedStock> {
+    screen_candidate_pool_with_evidence(universe, criteria, requested_limit, |_| None).0
+}
+
+pub(crate) fn screen_candidate_pool_with_evidence<F>(
+    universe: &[StockItem],
+    criteria: &ScreenCriteria,
+    requested_limit: usize,
+    evidence_for: F,
+) -> (Vec<ScreenedStock>, Vec<String>)
+where
+    F: FnMut(&str) -> Option<CapitalEvidenceResult>,
+{
     let pool_size = 200.min((requested_limit * 5).max(criteria.limit).max(50));
     let mut expanded_criteria = criteria.clone();
     expanded_criteria.limit = pool_size;
-    screen_stocks(universe, &expanded_criteria).items
+    let screened = screen_stocks_with_evidence(universe, &expanded_criteria, evidence_for);
+    let rule_notes = screened
+        .notes
+        .into_iter()
+        .filter(|note| note.contains("机构净买入规则已启用"))
+        .collect();
+    (screened.items, rule_notes)
 }

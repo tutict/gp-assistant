@@ -1,11 +1,30 @@
 import { useEffect, useState } from "react";
 import {
-  deleteEvolutionRule, editEvolutionRule, getEvolutionProfile, resetEvolutionProfile,
-  setEvolutionRuleStatus, suppressEvolutionKind, unsuppressEvolutionKind, updateEvolutionSettings,
-  type EvolutionProfile, type EvolutionRule,
+  actOnPersonalLearningVersion,
+  deleteEvolutionRule,
+  editEvolutionRule,
+  evaluatePersonalLearning,
+  getEvolutionProfile,
+  getPersonalLearningState,
+  resetEvolutionProfile,
+  setEvolutionRuleStatus,
+  suppressEvolutionKind,
+  unsuppressEvolutionKind,
+  updateEvolutionSettings,
+  type EvolutionProfile,
+  type EvolutionRule,
+  type PersonalLearningState,
 } from "../../lib/evolution";
 
 const STATUS_LABELS = { active: "已启用", paused: "已暂停", never_suggested: "不再建议", deleted: "已删除" };
+const LEARNING_VERSION_STATUS_LABELS: Record<string, string> = {
+  active: "当前生效",
+  paused: "已暂停",
+  rejected: "未通过门禁",
+  superseded: "已被替换",
+  rolled_back: "已回滚",
+  deleted: "已删除",
+};
 
 interface EvolutionProfileContentProps {
   visible: boolean;
@@ -19,6 +38,7 @@ export function EvolutionProfileContent({
   visible, selection, selectionDisabled, onSelectRule, onProfileChange,
 }: EvolutionProfileContentProps) {
   const [profile, setProfile] = useState<EvolutionProfile>();
+  const [learningState, setLearningState] = useState<PersonalLearningState>();
   const [editing, setEditing] = useState<{ id: string; text: string }>();
   const [error, setError] = useState<string>();
   const [readError, setReadError] = useState<string>();
@@ -37,6 +57,13 @@ export function EvolutionProfileContent({
     }).catch((cause) => {
       if (current) setReadError(cause instanceof Error ? cause.message : String(cause));
     });
+    void getPersonalLearningState().then((state) => {
+      if (current && state && typeof state === "object" && "samples_summary" in state) {
+        setLearningState(state);
+      }
+    }).catch(() => {
+      /* Older test harnesses may only mock /api/evolution/profile. */
+    });
     return () => { current = false; };
   }, [visible, reload, onProfileChange, busy]);
 
@@ -47,6 +74,7 @@ export function EvolutionProfileContent({
       const next = await operation();
       setProfile(next);
       onProfileChange(next);
+      setReload((value) => value + 1);
       after?.();
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause));
@@ -55,12 +83,58 @@ export function EvolutionProfileContent({
     }
   }
 
-  function toggle(enabled: boolean) {
+  function togglePersonalLearning(enabled: boolean) {
     if (!profile) return;
     void change(async () => ({
       ...profile,
-      settings: await updateEvolutionSettings({ enabled, coach_mode: enabled }),
+      settings: await updateEvolutionSettings({
+        enabled,
+        coach_mode: enabled,
+        personal_learning_enabled: enabled,
+      }),
     }));
+  }
+
+  function toggleLearningPaused(paused: boolean) {
+    if (!profile) return;
+    void change(async () => ({
+      ...profile,
+      settings: await updateEvolutionSettings({ learning_paused: paused }),
+    }));
+  }
+
+  function toggleRemoteLearning(allowRemote: boolean) {
+    if (!profile) return;
+    void change(async () => ({
+      ...profile,
+      settings: await updateEvolutionSettings({ allow_remote_learning_llm: allowRemote }),
+    }));
+  }
+
+  async function runEvaluate() {
+    setBusy(true);
+    setError(undefined);
+    try {
+      await evaluatePersonalLearning({});
+      setReload((value) => value + 1);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : String(cause));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function versionAction(versionId: string, action: "pause" | "resume" | "rollback" | "delete") {
+    setBusy(true);
+    setError(undefined);
+    try {
+      await actOnPersonalLearningVersion(versionId, action);
+      setReload((value) => value + 1);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : String(cause));
+    } finally {
+      setBusy(false);
+    }
   }
 
   function stopSuggesting(rule: EvolutionRule) {
@@ -72,23 +146,74 @@ export function EvolutionProfileContent({
     });
   }
 
-  return <section className="evolution-profile-section" aria-label="研究规则">
+  const personalLearningEnabled = profile?.settings.personal_learning_enabled ?? profile?.settings.enabled ?? false;
+  const learningPaused = profile?.settings.learning_paused === true;
+  const allowRemoteLearning = profile?.settings.allow_remote_learning_llm === true;
+
+  return <section className="evolution-profile-section" aria-label="个人学习与研究规则">
     <div className="research-method-section-heading">
-      <h4>研究画像与规则</h4>
+      <h4>个人学习与已迁移规则</h4>
       <div className="research-method-profile-tools">
-        {profile && <small>画像版本 {profile.profile_version}</small>}
+        {profile && <small>规则版本 {profile.profile_version}</small>}
         <button type="button" className="btn" disabled={busy} onClick={() => setReload((value) => value + 1)}>刷新规则</button>
       </div>
     </div>
     <label className="research-method-check">
-      <input type="checkbox" disabled={busy || !profile} checked={profile?.settings.enabled === true}
-        onChange={(event) => toggle(event.currentTarget.checked)} />
-      开启研究教练
+      <input type="checkbox" disabled={busy || !profile} checked={personalLearningEnabled}
+        onChange={(event) => togglePersonalLearning(event.currentTarget.checked)} />
+      开启个人学习（从真实对话自动构造候选，通过评测门禁后自动应用到当前用户普通 Agent）
     </label>
-    <p className="evolution-note">规则保存在本机。每次实验可勾选本次要使用的已启用规则。</p>
+    {personalLearningEnabled && (
+      <label className="research-method-check">
+        <input type="checkbox" disabled={busy || !profile} checked={learningPaused}
+          onChange={(event) => toggleLearningPaused(event.currentTarget.checked)} />
+        暂停个人学习自动应用（保留历史版本与已迁移规则）
+      </label>
+    )}
+    <label className="research-method-check">
+      <input type="checkbox" disabled={busy || !profile} checked={allowRemoteLearning}
+        onChange={(event) => toggleRemoteLearning(event.currentTarget.checked)} />
+      允许将脱敏后的个人学习方法发送给远程模型（默认关闭，仅本地存储与使用）
+    </label>
+    <p className="evolution-note">
+      数据范围：仅限当前用户本机对话、工具轨迹、证据引用、明确反馈与已迁移规则；不会影响其他用户。发送给远程模型前自动过滤密钥、凭据、私有地址与非必要原文。
+    </p>
+    {learningState && (
+      <div className="evolution-rule">
+        <p>
+          当前生效个人学习版本：<strong>{learningState.active_version.version_id || "尚未生效（等待满足会话切分与带标签验证门槛）"}</strong>
+        </p>
+        <small>
+          真实对话样本 {learningState.samples_summary.total} 条（带标签 {learningState.samples_summary.labeled_count}：纠偏 {learningState.samples_summary.correction_count} · 反馈 {learningState.samples_summary.feedback_count} · 工具核验 {learningState.samples_summary.verified_tool_count}；无标签 {learningState.samples_summary.unlabeled_count} 条不单独作为质量证明）
+        </small>
+        <div className="evolution-rule-actions">
+          <button type="button" disabled={busy} onClick={() => void runEvaluate()}>立即评估个人学习候选</button>
+        </div>
+      </div>
+    )}
+    {learningState && learningState.versions.length > 0 && (
+      <div className="evolution-rule-list" aria-label="个人学习版本历史">
+        {learningState.versions.map((ver) => (
+          <article className="evolution-rule" key={ver.version_id}>
+            <p><strong>{ver.version_id}</strong> · {LEARNING_VERSION_STATUS_LABELS[ver.status] || ver.status} · 来源：{ver.source_kind}</p>
+            <small>
+              切分：{ver.split_strategy}（训练 {ver.train_sample_ids.length} / 验证 {ver.val_sample_ids.length}）· 门禁：{ver.gate_passed ? "通过" : "未通过"}
+              {ver.gate_reasons.length > 0 ? ` · 原因：${ver.gate_reasons.join("；")}` : ""}
+            </small>
+            <div className="evolution-rule-actions">
+              {ver.status === "active" && <button type="button" disabled={busy} onClick={() => void versionAction(ver.version_id, "pause")}>暂停此版本</button>}
+              {ver.status === "paused" && ver.gate_passed && <button type="button" disabled={busy} onClick={() => void versionAction(ver.version_id, "resume")}>恢复生效</button>}
+              {ver.status !== "active" && ver.gate_passed && <button type="button" disabled={busy} onClick={() => void versionAction(ver.version_id, "rollback")}>回滚到此版本</button>}
+              <button type="button" disabled={busy} onClick={() => void versionAction(ver.version_id, "delete")}>删除版本</button>
+            </div>
+          </article>
+        ))}
+      </div>
+    )}
+    <p className="evolution-note">旧研究规则已自动迁移保留在本机。每次 GEPA 实验仍可按需勾选要参与反思的已启用规则。</p>
     {error && <p className="evolution-error" role="alert">{error}</p>}
-    {readError && <p className="evolution-error" role="alert">读取画像失败：{readError}</p>}
-    {!profile && !readError && <p className="evolution-note" role="status">正在读取研究画像…</p>}
+    {readError && <p className="evolution-error" role="alert">读取个人学习规则失败：{readError}</p>}
+    {!profile && !readError && <p className="evolution-note" role="status">正在读取个人学习规则…</p>}
     {profile && (profile.rules.length ? <div className="evolution-rule-list">
       {profile.rules.map((rule, index) => {
         const isEditing = editing?.id === rule.rule_id;
@@ -124,7 +249,7 @@ export function EvolutionProfileContent({
           </div>
         </article>;
       })}
-    </div> : <p className="evolution-note">还没有已确认的研究规则。可从运行记录复盘中确认规则，也可直接实验。</p>)}
+    </div> : <p className="evolution-note">还没有已确认的研究规则。可从运行记录复盘或对话纠偏中沉淀规则，也可直接实验。</p>)}
     {!!profile?.suppressed_kinds.length && <section className="evolution-suppressed">
       <h5>已禁用的建议类型</h5>
       {profile.suppressed_kinds.map((kind) => <div key={kind}>
@@ -135,13 +260,13 @@ export function EvolutionProfileContent({
     </section>}
     {profile && (profile.rules.length > 0 || profile.suppressed_kinds.length > 0) &&
       (confirmReset ? <div className="research-method-apply">
-        <p>清空本机规则和建议偏好？已有实验报告会保留。</p>
+        <p>清空本机已迁移规则和建议偏好？已有实验报告与学习历史会保留。</p>
         <div className="agent-gepa-actions">
           <button type="button" className="danger-btn" disabled={busy}
             onClick={() => void change(resetEvolutionProfile, () => { setConfirmReset(false); setEditing(undefined); })}>确认清空</button>
           <button type="button" className="btn" disabled={busy} onClick={() => setConfirmReset(false)}>取消清空</button>
         </div>
       </div> : <div><button type="button" className="danger-btn" disabled={busy}
-        onClick={() => setConfirmReset(true)}>清空画像</button></div>)}
+        onClick={() => setConfirmReset(true)}>清空已迁移规则</button></div>)}
   </section>;
 }

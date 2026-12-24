@@ -108,6 +108,8 @@ fn canonical_tool_status(status: &str) -> &'static str {
 }
 
 mod run_cancellation;
+mod task_plan;
+use task_plan::{build_agent_task_plan, merge_model_invoked_tools, run_deterministic_baseline};
 #[cfg(all(
     feature = "gepa-lab",
     any(target_os = "windows", target_os = "android")
@@ -809,6 +811,8 @@ pub(crate) struct RigToolRegistry {
     context: Value,
     research_evidence: Arc<Mutex<Option<Value>>>,
     model_evidence: Arc<Mutex<Vec<Value>>>,
+    baseline_cache: Arc<Mutex<std::collections::HashMap<(String, String), Value>>>,
+    model_invoked_tools: Arc<Mutex<Vec<(String, Value, Value)>>>,
     research_app: Option<AppHandle>,
     remote_safe_only: bool,
     market: String,
@@ -882,6 +886,10 @@ impl RigToolRegistry {
     ) -> Self {
         let research_evidence = Arc::new(Mutex::new(research_evidence));
         let model_evidence = Arc::new(Mutex::new(Vec::new()));
+        let baseline_cache: Arc<Mutex<std::collections::HashMap<(String, String), Value>>> =
+            Arc::new(Mutex::new(std::collections::HashMap::new()));
+        let model_invoked_tools: Arc<Mutex<Vec<(String, Value, Value)>>> =
+            Arc::new(Mutex::new(Vec::new()));
         let definitions = [
             (
                 "stock_screen",
@@ -915,6 +923,8 @@ impl RigToolRegistry {
                 let context = context.clone();
                 let research_evidence = Arc::clone(&research_evidence);
                 let model_evidence = Arc::clone(&model_evidence);
+                let baseline_cache = Arc::clone(&baseline_cache);
+                let model_invoked_tools = Arc::clone(&model_invoked_tools);
                 let research_app = research_app.clone();
                 let remote_safe_only = remote_safe_only;
                 let market = market.clone();
@@ -929,6 +939,8 @@ impl RigToolRegistry {
                         let context = context.clone();
                         let research_evidence = Arc::clone(&research_evidence);
                         let model_evidence = Arc::clone(&model_evidence);
+                        let baseline_cache = Arc::clone(&baseline_cache);
+                        let model_invoked_tools = Arc::clone(&model_invoked_tools);
                         let research_app = research_app.clone();
                         let remote_safe_only = remote_safe_only;
                         let market = market.clone();
@@ -938,11 +950,21 @@ impl RigToolRegistry {
                             if cancellation.is_cancelled() {
                                 return Err(ToolExecutionError::other("Agent run cancelled"));
                             }
+                            let cache_key = (
+                                tool_name.clone(),
+                                serde_json::to_string(&arguments).unwrap_or_default(),
+                            );
+                            if let Ok(cache) = baseline_cache.lock() {
+                                if let Some(cached) = cache.get(&cache_key) {
+                                    return Ok(ToolOutput::json(cached.clone()));
+                                }
+                            }
                             let evidence = research_evidence
                                 .lock()
                                 .map(|snapshot| snapshot.clone())
                                 .map_err(|_| ToolExecutionError::other("研究证据快照锁不可用"))?;
                             let capture_evidence = market == "hk" && tool_name == "news_evidence";
+                            let call_args = arguments.clone();
                             let result = tokio::select! {
                                 _ = cancellation.cancelled() => {
                                     return Err(ToolExecutionError::other("Agent run cancelled"));
@@ -967,6 +989,12 @@ impl RigToolRegistry {
                                 record_model_evidence(&model_evidence, &result)
                                     .map_err(ToolExecutionError::other)?;
                             }
+                            if let Ok(mut cache) = baseline_cache.lock() {
+                                cache.insert(cache_key, result.clone());
+                            }
+                            if let Ok(mut invoked) = model_invoked_tools.lock() {
+                                invoked.push((tool_name.clone(), call_args, result.clone()));
+                            }
                             Ok(ToolOutput::json(result))
                         })
                     },
@@ -979,10 +1007,19 @@ impl RigToolRegistry {
             context,
             research_evidence,
             model_evidence,
+            baseline_cache,
+            model_invoked_tools,
             research_app,
             remote_safe_only,
             market,
         }
+    }
+
+    fn take_model_invoked_tools(&self) -> Vec<(String, Value, Value)> {
+        self.model_invoked_tools
+            .lock()
+            .map(|mut items| std::mem::take(&mut *items))
+            .unwrap_or_default()
     }
 
     #[cfg(test)]
@@ -995,6 +1032,10 @@ impl RigToolRegistry {
     }
 
     pub(crate) async fn dispatch(&self, name: &str, arguments: Value) -> Result<Value, String> {
+        let cache_key = (
+            name.to_string(),
+            serde_json::to_string(&arguments).unwrap_or_default(),
+        );
         let research_evidence = self
             .research_evidence
             .lock()
@@ -1013,6 +1054,9 @@ impl RigToolRegistry {
         .await?;
         if self.market == "hk" && name == "news_evidence" {
             record_model_evidence(&self.model_evidence, &result)?;
+        }
+        if let Ok(mut cache) = self.baseline_cache.lock() {
+            cache.insert(cache_key, result.clone());
         }
         Ok(result)
     }
@@ -1266,16 +1310,7 @@ async fn dispatch_tool(
                 {
                     return Err("watchlist_review does not accept arguments".to_string());
                 }
-                let context = serde_json::from_value::<gp_core::AgentContext>(context)
-                    .map_err(|error| error.to_string())?;
-                gp_core::run_agent_with_data_and_context(
-                    &serde_json::from_value::<gp_core::CoreDataSet>(data)
-                        .map_err(|error| error.to_string())?,
-                    "读取自选股",
-                    &context,
-                )
-                .and_then(|response| serde_json::to_value(response).map_err(Into::into))
-                .map_err(|error| error.to_string())
+                Ok(task_plan::build_watchlist_review_output(&context, &data))
             }
             _ => return Err(format!("unknown Rig tool: {name}")),
         }?;
@@ -1327,11 +1362,17 @@ fn research_evidence_for_query(
             snapshot["citations"] = json!(citations);
             snapshot["as_of"] = json!(cutoff);
         }
-        return Ok(if remote_safe_only {
+        let mut result = if remote_safe_only {
             remote_safe_evidence_snapshot(&snapshot)
         } else {
             snapshot
-        });
+        };
+        crate::research::enrich_shared_evidence_payload(
+            &mut result,
+            remote_safe_only,
+            cutoff.as_deref(),
+        );
+        return Ok(result);
     }
     if let Some(app) = app {
         let mut request = json!({"query": query, "top_k": 8, "remote_safe_only": remote_safe_only});
@@ -1341,17 +1382,13 @@ fn research_evidence_for_query(
         if let Some(stock_code) = stock_code.filter(|value| !value.trim().is_empty()) {
             request["stock_code"] = Value::String(stock_code.trim().to_string());
         }
-        let mut result = crate::research::with_app_store_for_market(app, market, |store| {
-            if market == "hk" {
-                if stock_code.is_some() {
-                    store.agent_evidence(&request)
-                } else {
-                    store.unscoped_hk_agent_evidence(&request)
-                }
-            } else {
-                store.query(&request)
-            }
-        })?;
+        let (_generation, mut result) = crate::research::query_research_evidence_shared(
+            app,
+            market,
+            &request,
+            remote_safe_only,
+            market == "hk",
+        )?;
         if let Some(object) = result.as_object_mut() {
             object.insert("research_store".to_string(), Value::Bool(true));
         }
@@ -1364,15 +1401,20 @@ fn research_evidence_for_query(
                     .to_string(),
             );
         }
-        return Ok(if remote_safe_only {
+        let mut local = if remote_safe_only {
             remote_safe_evidence_snapshot(evidence)
         } else {
-            let mut local = evidence.clone();
-            if let Some(object) = local.as_object_mut() {
-                object.insert("research_store".to_string(), Value::Bool(true));
-            }
-            local
-        });
+            evidence.clone()
+        };
+        if let Some(object) = local.as_object_mut() {
+            object.insert("research_store".to_string(), Value::Bool(true));
+        }
+        crate::research::enrich_shared_evidence_payload(
+            &mut local,
+            remote_safe_only,
+            cutoff.as_deref(),
+        );
+        return Ok(local);
     }
     Err(format!(
         "ResearchStore is unavailable for news evidence query: {}",
@@ -1670,8 +1712,24 @@ where
     if has_foreign_market_identity(&message, &market)
         || (explicit_code.is_none() && historical_foreign)
     {
+        let clarification = format!(
+            "当前为{}研究市场，问题中的证券代码属于其他市场；请切换市场或提供当前市场的证券代码。",
+            if market == "hk" { "港股" } else { "A 股" }
+        );
+        let plan = json!({
+            "task_type": "clarify",
+            "market": market,
+            "securities": [],
+            "time_range": {"start_date": null, "end_date": null, "as_of": null, "label": "待确认"},
+            "required_tools": [],
+            "evidence_requirements": ["目标证券必须属于当前所选研究市场"],
+            "uncertainties": ["问题中的证券代码不属于当前研究市场"],
+            "needs_clarification": true,
+            "clarification_prompt": clarification
+        });
         let response = add_runtime_harness(
-            json!({"market":market,"action":"clarify","reply":format!("当前为{}研究市场，问题中的证券代码属于其他市场；请切换市场或提供当前市场的证券代码。",if market=="hk" {"港股"} else {"A 股"}),
+            json!({"market":market,"action":"clarify","reply":clarification,
+            "task_plan":plan,
             "evidence_summary":[],"tool_calls":[],"warnings":[],"next_actions":[]}),
             mode,
             "not_requested",
@@ -1796,6 +1854,40 @@ where
     sink(status_event(&run_id, "understand", "理解任务", 18));
     sink(status_event(&run_id, "intent", "选择 Rig 工具", 24));
 
+    let task_plan = build_agent_task_plan(
+        &message,
+        &market,
+        context.get("stock_code").and_then(Value::as_str),
+        retained.is_some(),
+        payload.get("research_evidence").is_some(),
+        payload.get("as_of").and_then(Value::as_str),
+    );
+    if task_plan.needs_clarification && retained.is_none() {
+        let clarification = task_plan
+            .clarification_prompt
+            .clone()
+            .unwrap_or_else(|| "请补充目标证券代码、研究主题或时间范围，以便执行针对性本地取证。".to_string());
+        let response = add_runtime_harness(
+            json!({
+                "market": market,
+                "action": "clarify",
+                "reply": clarification,
+                "task_plan": task_plan.to_value(),
+                "evidence_summary": [],
+                "tool_calls": [],
+                "warnings": ["仅供选股研究，不构成投资建议。"],
+                "next_actions": ["补充股票代码或简称（如 600519.SH / 00700.HK）", "明确是否需要全市场选股、趋势筛选、回测或消息检索"]
+            }),
+            mode,
+            "not_requested",
+            None,
+            None,
+            prompt_upgrade::BASE_PROMPT_VERSION,
+        );
+        emit_compatibility_events(&run_id, &response, &mut sink);
+        return Ok(RigAgentOutcome { response });
+    }
+
     let mut base_response = if let Some(retained) = retained.as_ref() {
         crate::hk_agent_research::answer_from_context(retained, &message)
     } else {
@@ -1803,9 +1895,12 @@ where
             _ = cancellation.cancelled() => {
                 return Err(RigAgentError::Cancelled.to_string());
             }
-            result = run_deterministic_baseline(&registry, &message) => result?,
+            result = run_deterministic_baseline(&registry, &message, &task_plan) => result?,
         }
     };
+    if let Some(object) = base_response.as_object_mut() {
+        object.insert("task_plan".to_string(), task_plan.to_value());
+    }
     if market == "hk" && retained.is_none() {
         if let Some(stock_code) = context.get("stock_code").and_then(Value::as_str) {
             let existing = base_response
@@ -1878,12 +1973,71 @@ where
             Ok(RigAgentOutcome { response })
         }
         RunMode::Model => {
+            if base_response
+                .get("community_only")
+                .and_then(Value::as_bool)
+                == Some(true)
+            {
+                if let Some(warnings) = base_response
+                    .get_mut("warnings")
+                    .and_then(Value::as_array_mut)
+                {
+                    let notice =
+                        "仅命中社区线索，已按研究证据契约保持证据摘录模式，不调用模型生成事实结论。";
+                    if !warnings.iter().any(|item| item.as_str() == Some(notice)) {
+                        warnings.push(Value::String(notice.to_string()));
+                    }
+                }
+                let response = add_runtime_harness(
+                    base_response,
+                    mode,
+                    "policy_rejected",
+                    Some("仅命中社区信息，已保持本地证据模式。".to_string()),
+                    None,
+                    prompt_upgrade::BASE_PROMPT_VERSION,
+                );
+                emit_compatibility_events(&run_id, &response, &mut sink);
+                return Ok(RigAgentOutcome { response });
+            }
+            if base_response
+                .get("evidence_status")
+                .and_then(|s| s.get("status"))
+                .and_then(Value::as_str)
+                == Some("missing")
+                && base_response
+                    .get("evidence_summary")
+                    .and_then(Value::as_array)
+                    .is_some_and(Vec::is_empty)
+            {
+                let response = add_runtime_harness(
+                    base_response,
+                    mode,
+                    "not_requested",
+                    Some("当前范围未检索到可用研究证据，已保持本地证据模式。".to_string()),
+                    None,
+                    prompt_upgrade::BASE_PROMPT_VERSION,
+                );
+                emit_compatibility_events(&run_id, &response, &mut sink);
+                return Ok(RigAgentOutcome { response });
+            }
             sink(status_event(&run_id, "model", "Rig 模型综合", 70));
             let resolved_prompt = prompt_upgrade::resolve_prompt(mode, prompt_app.as_ref());
+            let llm_value = payload.get("llm");
+            let (personal_card, personal_learning_meta) = task_plan::resolve_personal_learning_card(prompt_app.as_ref(), &payload, llm_value);
             let system_prompt = compose_system_prompt(
                 &resolved_prompt.text,
                 payload.get("method_card").and_then(Value::as_str),
             );
+            let system_prompt = if let Some(card) = personal_card.as_deref() {
+                format!("{system_prompt}\n\n{card}")
+            } else {
+                system_prompt
+            };
+            if let Some(meta) = personal_learning_meta.clone() {
+                if let Some(obj) = base_response.as_object_mut() {
+                    obj.insert("personal_learning".to_string(), meta);
+                }
+            }
             let system_prompt = format!("{system_prompt}\n当前市场：{}。证券代码必须保留{}后缀；金额必须说明原始币种。仅使用当前市场证据，并注明缓存日期。",
                 if market == "hk" {"港股"} else {"A 股"}, if market == "hk" {" .HK "} else {" .SH/.SZ/.BJ "});
             let system_prompt = if market == "hk" {
@@ -1895,7 +2049,6 @@ where
                 system_prompt
             };
             let prompt_version = resolved_prompt.version;
-            let llm_value = payload.get("llm");
             let config = match llm_value {
                 Some(value) => match normalize_provider_config(value) {
                     Ok(config) => config,
@@ -2176,6 +2329,7 @@ where
                     );
                 }
             };
+            merge_model_invoked_tools(&mut base_response, registry.take_model_invoked_tools());
             let response = match agent_harness::merge_model_response(
                 base_response.clone(),
                 &model_value,
@@ -2208,174 +2362,6 @@ where
             Ok(RigAgentOutcome { response })
         }
     }
-}
-
-async fn run_deterministic_baseline(
-    registry: &RigToolRegistry,
-    message: &str,
-) -> Result<Value, String> {
-    let lower = message.to_ascii_lowercase();
-    let stock_code = extract_stock_code(message, &registry.market, &registry.data).or_else(|| {
-        registry
-            .context
-            .get("stock_code")
-            .and_then(Value::as_str)
-            .and_then(|code| canonical_agent_stock_code(code, &registry.market))
-    });
-    let ordered_observe_news = (lower.contains("先")
-        && (lower.contains("再") || lower.contains("然后")))
-        || (lower.contains("first") && (lower.contains("then") || lower.contains("next")))
-        || (lower.contains("observe") && lower.contains("news") && lower.contains("then"));
-    let explicit_observe_then_news = stock_code.is_some()
-        && ordered_observe_news
-        && (lower.contains("新闻")
-            || lower.contains("公告")
-            || lower.contains("资讯")
-            || lower.contains("news"));
-
-    if explicit_observe_then_news {
-        let code = stock_code.as_ref().expect("guarded by stock-code check");
-        let observe_args = json!({"code": code});
-        let news_args = json!({"query": limit_text(message, 256)});
-        let mut calls = Vec::new();
-        let mut summaries = Vec::new();
-        let mut warnings = vec!["仅供选股研究，不构成投资建议。".to_string()];
-        let mut outputs = Vec::new();
-
-        for (tool, arguments, label) in [
-            (
-                "stock_observe",
-                observe_args,
-                "已先核验股票身份与本地快照。",
-            ),
-            (
-                "news_evidence",
-                news_args,
-                "已根据核验后的股票任务整理资讯证据。",
-            ),
-        ] {
-            match registry.dispatch(tool, arguments.clone()).await {
-                Ok(output) => {
-                    let summary = tool_result_summary(&output);
-                    summaries.push(summary.clone());
-                    outputs.push(output);
-                    calls.push(json!({
-                        "id": format!("tool_{tool}"),
-                        "tool": tool,
-                        "label": tool_label(tool),
-                        "status": "ok",
-                        "input": arguments,
-                        "output_summary": summary,
-                        "warnings": []
-                    }));
-                }
-                Err(error) => {
-                    let warning = format!("{label}本地工具失败：{}", limit_text(&error, 240));
-                    warnings.push(warning.clone());
-                    calls.push(json!({
-                        "id": format!("tool_{tool}"),
-                        "tool": tool,
-                        "label": tool_label(tool),
-                        "status": "degraded",
-                        "input": arguments,
-                        "output_summary": warning,
-                        "warnings": [warning]
-                    }));
-                }
-            }
-        }
-        return Ok(json!({
-            "reply": "已按股票核验→资讯证据的顺序完成本地取证。",
-            "action": "news_rag",
-            "tool_calls": calls,
-            "evidence_summary": summaries.iter().enumerate().map(|(index, summary)| json!({
-                "title": if index == 0 { "股票核验" } else { "资讯证据" },
-                "source": "本地 Rig 只读工具",
-                "level": "primary",
-                "summary": summary
-            })).collect::<Vec<_>>(),
-            "answer_sections": [{"title": "结论概览", "bullets": ["已按股票核验→资讯证据的顺序完成本地取证。", "仅供选股研究，不构成投资建议。"]}],
-            "warnings": warnings,
-            "next_actions": [],
-            "data": {"observe": outputs.first().cloned().unwrap_or(Value::Null), "news": outputs.get(1).cloned().unwrap_or(Value::Null)}
-        }));
-    }
-
-    let (tool, arguments, action, reply) = if lower.contains("自选") || lower.contains("watchlist")
-    {
-        (
-            "watchlist_review",
-            json!({}),
-            "watchlist_action",
-            "已读取本地自选股观察池。",
-        )
-    } else if lower.contains("新闻")
-        || lower.contains("资讯")
-        || lower.contains("公告")
-        || lower.contains("news")
-    {
-        (
-            "news_evidence",
-            json!({"query": limit_text(message, 256)}),
-            "news_rag",
-            "已整理本地可用的资讯线索与风险边界。",
-        )
-    } else if lower.contains("回测") || lower.contains("组合") || lower.contains("backtest") {
-        (
-            "portfolio_backtest",
-            json!({"request": {"start_date": "20200101", "end_date": "20991231", "stock_codes": [], "top_n": 10, "initial_cash": 1000000.0, "transaction_cost_bps": 10.0, "benchmark": "candidate_equal_weight", "rebalance_frequency": "monthly", "strategy_mode": "walk_forward", "source": "criteria"}}),
-            "backtest",
-            "已基于本地数据完成组合观察/回测。",
-        )
-    } else if lower.contains("趋势") || lower.contains("trend") {
-        (
-            "trend_screen",
-            json!({"limit": 20}),
-            "trend_screen",
-            "已完成本地趋势筛选。",
-        )
-    } else if let Some(code) = stock_code {
-        (
-            "stock_observe",
-            json!({"code": code}),
-            "observe_stock",
-            "已生成本地个股速览。",
-        )
-    } else {
-        (
-            "stock_screen",
-            json!({"limit": 20}),
-            "screen",
-            "已完成本地选股筛选。",
-        )
-    };
-    let (output, tool_warning) = match registry.dispatch(tool, arguments.clone()).await {
-        Ok(output) => (output, None),
-        Err(error) => (
-            json!({"tool_error": "local read-only tool failed"}),
-            Some(format!(
-                "本地工具执行失败，已返回受限结果：{}",
-                limit_text(&error, 240)
-            )),
-        ),
-    };
-    if output.get("action").is_some() && output.get("reply").is_some() {
-        return Ok(output);
-    }
-    let summary = tool_warning
-        .clone()
-        .unwrap_or_else(|| tool_result_summary(&output));
-    let mut warnings = vec!["仅供选股研究，不构成投资建议。".to_string()];
-    if let Some(warning) = tool_warning {
-        warnings.push(warning);
-    }
-    Ok(json!({
-        "reply": reply, "action": action,
-        "tool_calls": [{"id": format!("tool_{tool}"), "tool": tool, "label": tool_label(tool), "status": if output.get("tool_error").is_some() { "degraded" } else { "ok" }, "input": arguments, "output_summary": summary, "warnings": []}],
-        "evidence_summary": [{"title": tool_label(tool), "source": "本地 Rig 只读工具", "level": "primary", "summary": summary}],
-        "answer_sections": [{"title": "结论概览", "bullets": [reply, "仅供选股研究，不构成投资建议."]}],
-        "warnings": warnings, "next_actions": [], "data": output
-    }))
 }
 
 fn canonical_agent_stock_code(raw: &str, market: &str) -> Option<String> {
@@ -2579,7 +2565,20 @@ fn bare_hk_stock_reference(message: &str, token: &str, data: &Value) -> bool {
 }
 
 fn bounded_model_context(baseline: &Value, context: &Value) -> String {
+    let executed_tools = baseline
+        .get("tool_calls")
+        .and_then(Value::as_array)
+        .map(|calls| {
+            calls
+                .iter()
+                .filter_map(|c| c.get("tool").and_then(Value::as_str))
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
     let value = json!({
+        "task_plan": baseline.get("task_plan").cloned().unwrap_or(Value::Null),
+        "already_executed_tools": executed_tools,
+        "routing_instruction": "task_plan 中已完成的本地工具结果已包含在 tool_result 中，请勿重复调用相同参数的工具；仅在缺少必要补充证据时调用其他只读工具。",
         "tool_result": bounded_json(baseline, MAX_MODEL_REQUEST_BYTES / 4),
         "context": bounded_json(context, 32 * 1024),
         "evidence_catalog": baseline.get("evidence_summary").cloned().unwrap_or_else(||json!([])),
@@ -2689,17 +2688,19 @@ fn add_runtime_harness(
             ));
         }
         object.insert("warnings".to_string(), Value::Array(warnings));
-        object.insert(
-            "harness".to_string(),
-            serde_json::json!({
-                "prompt_version": prompt_version,
-                "policy_version": "agent-policy-v1",
-                "profile_id": profile_id_for_mode(mode),
-                "model_used": outcome == "model_success",
-                "model_outcome": outcome,
-                "api_format": api_format.unwrap_or_else(|| "deterministic".to_string()),
-            }),
-        );
+        let personal_learning = object.get("personal_learning").cloned();
+        let mut harness = serde_json::json!({
+            "prompt_version": prompt_version,
+            "policy_version": "agent-policy-v1",
+            "profile_id": profile_id_for_mode(mode),
+            "model_used": outcome == "model_success",
+            "model_outcome": outcome,
+            "api_format": api_format.unwrap_or_else(|| "deterministic".to_string()),
+        });
+        if let Some(pl) = personal_learning {
+            harness["personal_learning"] = pl;
+        }
+        object.insert("harness".to_string(), harness);
     }
     response
 }
@@ -2735,7 +2736,8 @@ where
             id,
             call.get("input").cloned().unwrap_or(Value::Null),
         ));
-        sink(tool_result_event(run_id, tool, id, "ok", call.clone()));
+        let status = call.get("status").and_then(Value::as_str).unwrap_or("ok");
+        sink(tool_result_event(run_id, tool, id, status, call.clone()));
     }
     if let Some(items) = response
         .get("evidence_summary")
@@ -4376,6 +4378,26 @@ pub(crate) async fn api_agent_stream(
     crate::agent_harness::validate_payload(&payload)?;
     let market = agent_market(&payload)?;
     let started_at_epoch_ms = crate::agent_ledger::current_epoch_millis();
+    let learning_user_scope = payload
+        .get("user_scope_id")
+        .and_then(Value::as_str)
+        .map(str::to_string);
+    let learning_run_id = run_id.clone();
+    let learning_conversation_id = payload
+        .get("conversation_id")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_string();
+    let learning_mode = payload
+        .get("mode")
+        .and_then(Value::as_str)
+        .unwrap_or("quick")
+        .to_string();
+    let learning_question = payload
+        .get("message")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_string();
     let ledger_llm = payload.get("llm").cloned();
     let ledger_payload = payload.clone();
     let start_app = app.clone();
@@ -4469,6 +4491,7 @@ pub(crate) async fn api_agent_stream(
                     eprintln!("agent run ledger completion failed: {error}");
                 }
             }
+            task_plan::ingest_personal_learning_sample(app.clone(), learning_user_scope, learning_run_id, learning_conversation_id, learning_mode, learning_question, response.clone(), captured_events.clone()).await;
             Ok(response)
         }
         Err(error) => {
@@ -4805,4 +4828,5 @@ mod credential_resolution_tests {
         .unwrap();
         assert!(!format!("{config:?}").contains("synthetic-debug-secret"));
     }
+
 }

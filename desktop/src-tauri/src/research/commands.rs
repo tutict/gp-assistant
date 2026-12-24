@@ -65,71 +65,212 @@ pub(crate) async fn api_research_mark_read(
     .await?
 }
 
+pub(crate) fn classify_evidence_status(
+    response: &Value,
+    as_of: Option<&str>,
+) -> Value {
+    let citations = response
+        .get("citations")
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+        .unwrap_or(&[]);
+    let community_only = response
+        .get("community_only")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let unavailable_count = citations
+        .iter()
+        .filter(|item| item.get("unavailable").and_then(Value::as_bool) == Some(true))
+        .count();
+    let stale_count = citations
+        .iter()
+        .filter(|item| item.get("data_status").and_then(Value::as_str) == Some("stale"))
+        .count();
+    let (status, reason) = if citations.is_empty() {
+        (
+            "missing",
+            "当前范围内未检索到可用研究证据，已保持保守状态。",
+        )
+    } else if unavailable_count == citations.len() {
+        (
+            "unavailable",
+            "命中证据已失效或原文档不可用，仅保留历史摘录。",
+        )
+    } else if community_only {
+        (
+            "community_only",
+            "仅命中社区讨论线索，不能单独支撑事实结论。",
+        )
+    } else if stale_count == citations.len() {
+        (
+            "stale",
+            "命中证据发布时间较早，需补充最新公告或研报复核。",
+        )
+    } else if unavailable_count > 0 {
+        (
+            "partial_unavailable",
+            "部分引用已失效，请优先核验仍有效的一手来源。",
+        )
+    } else {
+        ("ready", "已命中可用研究证据。")
+    };
+    json!({
+        "status": status,
+        "reason": reason,
+        "citation_count": citations.len(),
+        "unavailable_count": unavailable_count,
+        "stale_count": stale_count,
+        "community_only": community_only,
+        "fact_supported": response.get("fact_supported").and_then(Value::as_bool).unwrap_or(!citations.is_empty() && !community_only),
+        "as_of": as_of,
+    })
+}
+
+pub(crate) fn enrich_shared_evidence_payload(
+    response: &mut Value,
+    remote_safe_only: bool,
+    as_of: Option<&str>,
+) {
+    if let Some(citations) = response.get_mut("citations").and_then(Value::as_array_mut) {
+        let cutoff_date = as_of
+            .and_then(crate::market_domain::dates::compact_date_key)
+            .and_then(|key| chrono::NaiveDate::parse_from_str(&key, "%Y%m%d").ok())
+            .unwrap_or_else(|| chrono::Utc::now().date_naive());
+        for (index, citation) in citations.iter_mut().enumerate() {
+            let Some(object) = citation.as_object_mut() else {
+                continue;
+            };
+            let citation_id = object
+                .get("citation_id")
+                .and_then(Value::as_str)
+                .filter(|value| !value.trim().is_empty())
+                .map(str::to_string)
+                .unwrap_or_else(|| format!("C{}", index + 1));
+            object.insert("citation_id".to_string(), Value::String(citation_id.clone()));
+            object.insert("evidence_id".to_string(), Value::String(format!("E{}", index + 1)));
+            let unavailable = object
+                .get("unavailable")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let stale = object
+                .get("published_at")
+                .and_then(Value::as_str)
+                .and_then(crate::market_domain::dates::compact_date_key)
+                .and_then(|key| chrono::NaiveDate::parse_from_str(&key, "%Y%m%d").ok())
+                .is_some_and(|published| (cutoff_date - published).num_days() > 180);
+            let data_status = if unavailable {
+                "unavailable"
+            } else if stale {
+                "stale"
+            } else {
+                "valid"
+            };
+            object
+                .entry("data_status".to_string())
+                .or_insert_with(|| Value::String(data_status.to_string()));
+        }
+    }
+    if remote_safe_only {
+        response["remote_evidence_policy"] = json!({
+            "remote_safe_only": true,
+            "private_evidence_egress_allowed": false,
+            "warning": "用户导入材料默认不会发送给远程模型"
+        });
+    } else if response.get("remote_evidence_policy").is_none() {
+        response["remote_evidence_policy"] = json!({
+            "remote_safe_only": false,
+            "private_evidence_egress_allowed": false,
+            "warning": "仅本地检索，未向远程模型发送材料"
+        });
+    }
+    let status = classify_evidence_status(response, as_of);
+    response["evidence_status"] = status;
+    response["shared_retrieval_contract"] = Value::String("research-evidence-v2".to_string());
+}
+
+pub(crate) fn query_research_evidence_shared(
+    app: &tauri::AppHandle,
+    market: &str,
+    payload: &Value,
+    remote_safe_only: bool,
+    hk_agent_mode: bool,
+) -> Result<(u64, Value), String> {
+    let mut retrieval_payload = payload.clone();
+    if remote_safe_only {
+        retrieval_payload["remote_safe_only"] = Value::Bool(true);
+    }
+    let as_of = retrieval_payload
+        .get("as_of")
+        .and_then(Value::as_str)
+        .map(str::to_string);
+    let stock_code = retrieval_payload
+        .get("stock_code")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string);
+    crate::research::app_store::with_app_store_snapshot_for_market(app, market, |store| {
+        let mut response = if hk_agent_mode && market == "hk" {
+            if stock_code.is_some() {
+                store.agent_evidence(&retrieval_payload)?
+            } else {
+                store.unscoped_hk_agent_evidence(&retrieval_payload)?
+            }
+        } else {
+            #[cfg(target_os = "windows")]
+            {
+                let query_vector_result = retrieval_payload
+                    .get("query")
+                    .and_then(Value::as_str)
+                    .map(|query| {
+                        crate::research_embeddings::embed(
+                            &research_embedding_model_dir(app),
+                            &[query.to_string()],
+                        )
+                    })
+                    .transpose();
+                match query_vector_result {
+                    Ok(vectors) => {
+                        let query_vector = vectors.and_then(|items| items.into_iter().next());
+                        store.query_with_vector(&retrieval_payload, query_vector.as_deref())?
+                    }
+                    Err(error) => {
+                        let mut fallback = store.query(&retrieval_payload)?;
+                        fallback["vector_warning"] = Value::String(error);
+                        fallback
+                    }
+                }
+            }
+            #[cfg(not(target_os = "windows"))]
+            {
+                store.query(&retrieval_payload)?
+            }
+        };
+        enrich_shared_evidence_payload(&mut response, remote_safe_only, as_of.as_deref());
+        Ok::<Value, String>(response)
+    })
+}
+
 pub(crate) async fn api_research_query(
     app: tauri::AppHandle,
     payload: Value,
 ) -> Result<Value, String> {
     let market = market_from_payload(&payload)?.to_string();
     let retrieval_app = app.clone();
-    let mut retrieval_payload = payload.clone();
+    let retrieval_payload = payload.clone();
     let retrieval_market = market.clone();
     let remote_model_requested = payload.get("llm").is_some();
-    if remote_model_requested {
-        retrieval_payload["remote_safe_only"] = Value::Bool(true);
-    }
     let (database_generation, mut response) =
         crate::runtime::run_cpu_bound("api_research_query", move || {
-            crate::research::app_store::with_app_store_snapshot_for_market(
+            query_research_evidence_shared(
                 &retrieval_app,
                 &retrieval_market,
-                |store| {
-                    let response = {
-                        #[cfg(target_os = "windows")]
-                        {
-                            let query_vector_result = retrieval_payload
-                                .get("query")
-                                .and_then(Value::as_str)
-                                .map(|query| {
-                                    crate::research_embeddings::embed(
-                                        &research_embedding_model_dir(&retrieval_app),
-                                        &[query.to_string()],
-                                    )
-                                })
-                                .transpose();
-                            match query_vector_result {
-                                Ok(vectors) => {
-                                    let query_vector =
-                                        vectors.and_then(|items| items.into_iter().next());
-                                    store.query_with_vector(
-                                        &retrieval_payload,
-                                        query_vector.as_deref(),
-                                    )?
-                                }
-                                Err(error) => {
-                                    let mut fallback = store.query(&retrieval_payload)?;
-                                    fallback["vector_warning"] = Value::String(error);
-                                    fallback
-                                }
-                            }
-                        }
-                        #[cfg(not(target_os = "windows"))]
-                        {
-                            store.query(&retrieval_payload)?
-                        }
-                    };
-                    Ok::<Value, String>(response)
-                },
+                &retrieval_payload,
+                remote_model_requested,
+                false,
             )
         })
         .await??;
-
-    if remote_model_requested {
-        response["remote_evidence_policy"] = json!({
-            "remote_safe_only": true,
-            "private_evidence_egress_allowed": false,
-            "warning": "用户导入材料默认不会发送给远程模型"
-        });
-    }
     let citations = response
         .get("citations")
         .and_then(Value::as_array)

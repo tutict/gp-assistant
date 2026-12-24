@@ -393,7 +393,7 @@ fn trend_layer_risk_flags(
     let close = closes.last().copied().unwrap_or(signal.close);
     let ma20 = trailing_mean(&closes, 20);
     let ma60 = trailing_mean(&closes, 60);
-    let ma120 = trailing_mean(&closes, 120);
+    let ma120 = trailing_mean_exact(&closes, 120);
     let volume5 = trailing_mean(&volumes, 5);
     let volume20 = trailing_mean(&volumes, 20);
     let macd = macd_snapshot(&closes);
@@ -460,6 +460,17 @@ fn trailing_mean(values: &[f64], window: usize) -> f64 {
     } else {
         f64::NAN
     }
+}
+
+fn trailing_mean_exact(values: &[f64], window: usize) -> f64 {
+    if window == 0 || values.len() < window {
+        return f64::NAN;
+    }
+    let slice = &values[values.len() - window..];
+    if slice.iter().any(|value| !value.is_finite()) {
+        return f64::NAN;
+    }
+    slice.iter().sum::<f64>() / window as f64
 }
 
 fn trailing_max(values: &[f64], window: usize) -> f64 {

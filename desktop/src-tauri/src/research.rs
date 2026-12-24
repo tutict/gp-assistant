@@ -21,6 +21,8 @@ pub(crate) use background::schedule_research_maintenance;
 #[cfg(target_os = "windows")]
 #[allow(unused_imports)] // Stable root alias used by feature-gated consumers or tests.
 pub(crate) use background::ResearchEmbeddingJobGate;
+pub(crate) use commands::enrich_shared_evidence_payload;
+pub(crate) use commands::query_research_evidence_shared;
 pub(crate) use sources::ingest_news_cache;
 pub(crate) use storage::packs::import_app_pack;
 #[allow(unused_imports)] // Stable root alias used by feature-gated consumers or tests.

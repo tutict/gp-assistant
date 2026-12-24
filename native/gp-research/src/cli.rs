@@ -119,7 +119,7 @@ fn config(
     if let Some(v) = values.get("top") {
         c.top_n = v
             .parse()
-            .map_err(|_| invalid("top must be an integer in1..50"))?;
+            .map_err(|_| invalid("top must be an integer in 1..=100"))?;
     }
     crate::dataset::validate_config(&c)?;
     Ok(c)

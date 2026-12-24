@@ -126,7 +126,19 @@ struct GepaRunReport {
     apply_gate: Value,
     #[serde(default)]
     selected_rules: Vec<GepaRuleReference>,
+    #[serde(default = "default_dataset_kind")]
+    dataset_kind: String,
+    #[serde(default = "default_dataset_disclosure")]
+    dataset_disclosure: String,
     error: Option<String>,
+}
+
+fn default_dataset_kind() -> String {
+    "synthetic_benchmark".to_string()
+}
+
+fn default_dataset_disclosure() -> String {
+    "内置 GEPA 评测集为固定合成测试集，仅用于回归基线对比，不能单独作为真实用户对话效果证明。".to_string()
 }
 
 fn default_replay_profile() -> String {
@@ -995,6 +1007,8 @@ mod engine {
             candidate_body: Some(candidate_body),
             apply_gate,
             selected_rules: rule_references(&selected_rules),
+            dataset_kind: default_dataset_kind(),
+            dataset_disclosure: default_dataset_disclosure(),
             error: None,
         };
         report
@@ -1077,6 +1091,8 @@ fn cancelled_report(
         candidate_body: None,
         apply_gate: json!({"passed": false, "reason": "run cancelled"}),
         selected_rules: selected_rules.to_vec(),
+        dataset_kind: default_dataset_kind(),
+        dataset_disclosure: default_dataset_disclosure(),
         error: Some("GEPA run cancelled".to_string()),
     }
 }

@@ -251,8 +251,8 @@ export function ResearchMethodWorkbench({ llm, visible = true }: { llm?: LlmClie
     />
 
     <section ref={experimentRef} tabIndex={-1} className="research-method-experiment" aria-label="GEPA 实验">
-      <p className="agent-gepa-hint">所选规则作为 GEPA 方法卡的反思参考。训练批次满分时，GEPA 可能跳过反思。通过固定评测后，可手动应用候选。</p>
-      <p className="agent-gepa-hint">进行反思时，勾选的规则正文会发送给当前 Agent 模型。使用远程模型时，正文会离开设备。实验报告保存在本机，候选可能包含规则内容，清空画像后报告仍会保留。</p>
+      <p className="agent-gepa-hint">GEPA 引擎状态与上方「开启个人学习」相互独立：个人学习控制真实对话自动学习；GEPA 实验使用内置固定合成测试集做回归对比，不能单独作为真实对话效果证明。</p>
+      <p className="agent-gepa-hint">进行反思时，勾选的规则正文会发送给当前 Agent 模型。使用远程模型时，正文会离开设备。实验报告保存在本机，候选可能包含规则内容，清空规则后报告仍会保留。</p>
       {activeSelection.length > 0 && <label className="research-method-check">
         <input type="checkbox" checked={consentGranted} disabled={running}
           onChange={(event) => setConsent(event.currentTarget.checked && llm ? { llm, key: selectionKey } : undefined)} />
@@ -265,9 +265,9 @@ export function ResearchMethodWorkbench({ llm, visible = true }: { llm?: LlmClie
           : <button type="button" className="action-btn" disabled={!canStart} onClick={() => void start()}>开始 GEPA 实验</button>}
         {running && !cancelling && progress && <span className="agent-gepa-status" role="status">{progress}</span>}
       </div>
-      {availability === "loading" && <p className="agent-gepa-hint" role="status">正在检查 GEPA 状态…</p>}
-      {availability === "unsupported" && <p className="agent-gepa-hint">此版本不支持 GEPA 实验。可以继续管理研究规则。</p>}
-      {availability === "disabled" && <p className="agent-gepa-hint">GEPA 当前不可用。请检查「设置 → 本地诊断」中的实验开关和安全启动状态。</p>}
+      {availability === "loading" && <p className="agent-gepa-hint" role="status">正在检查 GEPA 引擎状态…</p>}
+      {availability === "unsupported" && <p className="agent-gepa-hint">GEPA 引擎状态：当前构建未编译 GEPA 引擎。上方的个人学习与规则管理仍可正常使用。</p>}
+      {availability === "disabled" && <p className="agent-gepa-hint">GEPA 引擎状态：未启用。请检查「设置 → 本地诊断」中的 GEPA 引擎开关和安全启动状态（与个人学习开关独立）。</p>}
       {availability === "error" && <div className="agent-gepa-actions">
         <p className="agent-gepa-error" role="alert">读取 GEPA 状态失败。</p>
         <button type="button" className="btn" onClick={() => {

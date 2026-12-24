@@ -8,10 +8,66 @@ export type EvolutionReviewMode = "deterministic" | "model";
 export interface EvolutionSettingsDto {
   enabled: boolean;
   coach_mode: boolean;
-  local_only: true;
+  local_only: boolean;
   review_trigger: "explicit";
   retain_raw_conversation: false;
   profile_version: number;
+  personal_learning_enabled?: boolean;
+  learning_paused?: boolean;
+  allow_remote_learning_llm?: boolean;
+  user_scope_id?: string;
+  active_learning_version_id?: string | null;
+}
+
+export interface PersonalLearningVersionDto {
+  version_id: string;
+  user_scope_id: string;
+  profile_id: string;
+  base_prompt_version: string;
+  status: "active" | "paused" | "rejected" | "superseded" | "rolled_back" | "deleted" | string;
+  source_kind: string;
+  method_body: string;
+  rule_ids: string[];
+  train_sample_ids: string[];
+  val_sample_ids: string[];
+  split_strategy: string;
+  eval_summary: Record<string, unknown>;
+  gate_passed: boolean;
+  gate_reasons: string[];
+  remote_llm_used: boolean;
+  created_at: number;
+  applied_at?: number | null;
+  rolled_back_from?: string | null;
+}
+
+export interface PersonalLearningStateDto {
+  user_scope_id: string;
+  settings: EvolutionSettingsDto;
+  active_version: {
+    enabled: boolean;
+    paused: boolean;
+    allow_remote_learning_llm: boolean;
+    user_scope_id: string;
+    version_id: string | null;
+    source_kind: string | null;
+    method_body: string | null;
+  };
+  migrated_rules: EvolutionRuleDto[];
+  suppressed_kinds: string[];
+  samples_summary: {
+    total: number;
+    labeled_count: number;
+    correction_count: number;
+    feedback_count: number;
+    verified_tool_count: number;
+    unlabeled_count: number;
+  };
+  versions: PersonalLearningVersionDto[];
+  gepa_engine_status: {
+    compiled: boolean;
+    allowed?: boolean;
+    synthetic_benchmark_disclosure: string;
+  };
 }
 
 export interface EvolutionRuleDto {
@@ -131,6 +187,56 @@ export interface EvolutionRuleEditRequest {
   evidence_refs: string[];
 }
 
+export interface SentimentStrategyValidationRequest {
+  market?: "cn" | "hk";
+  stage: string;
+  evidence_ids: string[];
+  baseline_criteria: ScreenCriteria;
+  criteria: ScreenCriteria;
+  changes: SentimentStrategyChangeDto[];
+  source_analysis_id?: string;
+  start_date?: string;
+  end_date?: string;
+}
+
+export interface SentimentStrategyValidationResponse {
+  validation_id: string;
+  source_analysis_id: string;
+  market: string;
+  stage: string;
+  period: string;
+  passed: boolean;
+  gate_reasons: string[];
+  baseline: {
+    returned: number;
+    total_return?: number | null;
+    annualized_return?: number | null;
+    excess_return?: number | null;
+    max_drawdown?: number | null;
+    sharpe_ratio?: number | null;
+    turnover?: number | null;
+    transaction_cost_bps?: number;
+    benchmark?: string;
+  };
+  candidate: {
+    returned: number;
+    total_return?: number | null;
+    annualized_return?: number | null;
+    excess_return?: number | null;
+    max_drawdown?: number | null;
+    sharpe_ratio?: number | null;
+    turnover?: number | null;
+    transaction_cost_bps?: number;
+    benchmark?: string;
+  };
+  criteria: ScreenCriteria;
+  changes: SentimentStrategyChangeDto[];
+  validation_tier: "research_candidate_only" | string;
+  formal_scoring_eligible: boolean;
+  pit_notice: string;
+  created_at: number;
+}
+
 export interface SentimentStrategySaveRequest {
   strategy_id: string;
   name: string;
@@ -139,7 +245,8 @@ export interface SentimentStrategySaveRequest {
   evidence_ids: string[];
   changes: SentimentStrategyChangeDto[];
   criteria: ScreenCriteria;
-  backtest: SentimentStrategyBacktestDto & { passed: true };
+  validation_id: string;
+  backtest?: SentimentStrategyBacktestDto;
   source_analysis_id?: string;
 }
 
@@ -147,6 +254,9 @@ export interface SentimentStrategySaveResponse {
   strategy_id: string;
   version: number;
   status: SentimentStrategyStatus;
+  validation_id?: string;
+  validation_tier?: string;
+  formal_scoring_eligible?: boolean;
 }
 
 function record(value: unknown, context: string): Record<string, unknown> {
@@ -299,16 +409,24 @@ function parseRuleCandidate(value: unknown): EvolutionRuleCandidateDto {
 
 export function parseEvolutionSettings(value: unknown): EvolutionSettingsDto {
   const item = record(value, "evolution settings");
-  if (item.local_only !== true || item.review_trigger !== "explicit" || item.retain_raw_conversation !== false) {
+  const allowRemote = item.allow_remote_learning_llm === true;
+  const localOnly = booleanValue(item.local_only, "settings local_only");
+  if ((!allowRemote && !localOnly) || item.review_trigger !== "explicit" || item.retain_raw_conversation !== false) {
     throw new Error("Evolution settings violate local-only contract");
   }
+  const enabled = booleanValue(item.enabled, "settings enabled");
   return {
-    enabled: booleanValue(item.enabled, "settings enabled"),
+    enabled,
     coach_mode: booleanValue(item.coach_mode, "settings coach_mode"),
-    local_only: true,
+    local_only: localOnly,
     review_trigger: "explicit",
     retain_raw_conversation: false,
     profile_version: numberValue(item.profile_version, "settings profile_version"),
+    personal_learning_enabled: typeof item.personal_learning_enabled === "boolean" ? item.personal_learning_enabled : enabled,
+    learning_paused: typeof item.learning_paused === "boolean" ? item.learning_paused : false,
+    allow_remote_learning_llm: allowRemote,
+    user_scope_id: typeof item.user_scope_id === "string" && item.user_scope_id.trim() ? item.user_scope_id : "local-default",
+    active_learning_version_id: optionalString(item.active_learning_version_id, "settings active_learning_version_id"),
   };
 }
 

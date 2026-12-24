@@ -177,7 +177,17 @@ pub(crate) fn merge_model_response(
                 .to_string(),
         );
     }
-    let evidence_count = build_evidence_catalog(&tool_response).len();
+    let evidence_catalog = build_evidence_catalog(&tool_response);
+    let community_only_catalog = !evidence_catalog.is_empty()
+        && evidence_catalog
+            .iter()
+            .all(|item| item.get("source_tier").and_then(Value::as_str) == Some("community"));
+    if community_only_catalog {
+        return Err(
+            "agent model synthesis rejected: only community-tier evidence is available"
+                .to_string(),
+        );
+    }
     let hk_analysis = tool_response.get("market").and_then(Value::as_str) == Some("hk");
     let target = tool_response
         .as_object_mut()
@@ -210,12 +220,12 @@ pub(crate) fn merge_model_response(
             profile_id,
         )?;
     }
-    validate_model_evidence(
+    validate_model_evidence_against_catalog(
         &json!({
             "reply": reply.clone(),
             "answer_sections": sections.clone().unwrap_or_default(),
         }),
-        evidence_count,
+        &evidence_catalog,
     )?;
     let combined_reply = if let Some(tool_reply) = tool_reply {
         let tool_reply_limit = MAX_MERGED_REPLY_CHARS
@@ -1594,84 +1604,11 @@ fn parse_model_json(content: &str) -> Result<Value, String> {
     })
 }
 
-fn build_evidence_catalog(tool_response: &Value) -> Vec<Value> {
-    tool_response
-        .get("evidence_summary")
-        .and_then(Value::as_array)
-        .map(|items| {
-            items
-                .iter()
-                .take(MAX_EVIDENCE_CATALOG_ITEMS)
-                .enumerate()
-                .map(|(index, item)| {
-                    json!({
-                        "id": format!("E{}", index + 1),
-                        "title": limit_chars(item.get("title").and_then(Value::as_str).unwrap_or("本地证据"), 120),
-                        "source": limit_chars(item.get("source").and_then(Value::as_str).unwrap_or("本地工具"), 160),
-                        "level": limit_chars(item.get("level").and_then(Value::as_str).unwrap_or("evidence"), 40),
-                        "summary": limit_chars(item.get("summary").and_then(Value::as_str).unwrap_or(""), 600),
-                    })
-                })
-                .collect()
-        })
-        .unwrap_or_default()
-}
-
-fn validate_model_evidence(model_response: &Value, evidence_count: usize) -> Result<(), String> {
-    if evidence_count == 0 {
-        return Err("agent model synthesis requires at least one local evidence item".to_string());
-    }
-    let reply = model_response
-        .get("reply")
-        .and_then(Value::as_str)
-        .unwrap_or_default();
-    if reply.trim().is_empty() {
-        return Err("agent model synthesis is missing a reply".to_string());
-    }
-    if !validate_evidence_refs(reply, evidence_count)? {
-        return Err("agent model reply is missing an evidence citation".to_string());
-    }
-    if let Some(sections) = model_response
-        .get("answer_sections")
-        .and_then(Value::as_array)
-    {
-        for section in sections {
-            if let Some(bullets) = section.get("bullets").and_then(Value::as_array) {
-                for bullet in bullets.iter().filter_map(Value::as_str) {
-                    if !validate_evidence_refs(bullet, evidence_count)? {
-                        return Err("agent model factual bullet is missing an evidence citation"
-                            .to_string());
-                    }
-                }
-            }
-        }
-    }
-    Ok(())
-}
-
-fn validate_evidence_refs(text: &str, evidence_count: usize) -> Result<bool, String> {
-    let mut found = false;
-    let mut remaining = text;
-    while let Some(index) = remaining.find("[E") {
-        let suffix = &remaining[index + 2..];
-        let digit_count = suffix
-            .bytes()
-            .take_while(|byte| byte.is_ascii_digit())
-            .count();
-        if digit_count == 0 || !suffix[digit_count..].starts_with(']') {
-            return Err("agent model evidence citation is invalid".to_string());
-        }
-        found = true;
-        let id = suffix[..digit_count]
-            .parse::<usize>()
-            .map_err(|_| "agent model evidence citation is invalid".to_string())?;
-        if id == 0 || id > evidence_count {
-            return Err(format!("agent model referenced unknown evidence [E{id}]"));
-        }
-        remaining = &suffix[digit_count + 1..];
-    }
-    Ok(found)
-}
+#[path = "agent_harness_evidence.rs"]
+mod evidence_validation;
+#[cfg(test)]
+use evidence_validation::validate_model_evidence;
+use evidence_validation::{build_evidence_catalog, validate_model_evidence_against_catalog};
 pub(crate) fn contains_prohibited_instruction_text(text: &str) -> bool {
     contains_forbidden_model_instruction(&json!({ "reply": text }))
 }

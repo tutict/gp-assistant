@@ -8,7 +8,7 @@ import { useWorkspaceState, useWorkspaceStore, useWorkspaceStatus, WorkspaceCred
 import { WorkspaceErrorBoundary } from "./components/ui/ErrorBoundary";
 import { MarketCapabilityStatus } from "./components/ui/MarketCapabilityStatus";
 import { getJson, isMobileTauriRuntime, isTauriRuntime, postJson } from "./lib/tauri";
-import { createPersistentWatchlistSetter, filterWatchlistByMarket, loadLocalWatchlistSnapshot, loadPersistentWatchlist } from "./lib/watchlistStore";
+import { createPersistentMarketWatchlistSetter, filterWatchlistByMarket, loadLocalWatchlistSnapshot, loadPersistentWatchlist } from "./lib/watchlistStore";
 import { useLlmCredentials } from "./hooks/useLlmCredentials";
 import { buildScreenCriteria } from "./lib/contracts";
 import { createSettingsRegistry } from "./lib/settingsRegistry";
@@ -101,6 +101,7 @@ export default function App({ onMounted }: AppProps) {
   const [newsRequest, setNewsRequest] = useState<NewsRouteRequest | null>(null);
   const [agentDraftRequest, setAgentDraftRequest] = useState<AgentDraftRequest | null>(null);
   const [backtestRouteRequest, setBacktestRouteRequest] = useState<BacktestRouteRequest | null>(null);
+  const lastBacktestRequestIdRef = useRef(0);
   const [searchCode, setSearchCode] = useState("");
   const [shortcutHelpOpen, setShortcutHelpOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -119,7 +120,10 @@ export default function App({ onMounted }: AppProps) {
     return await saveLlmSettings(value);
   }, [credentialsReady, saveLlmSettings]);
 
-  const setWatchlist = useCallback(createPersistentWatchlistSetter(setWatchlistState), []);
+  const setMarketWatchlist = useMemo(
+    () => createPersistentMarketWatchlistSetter(setWatchlistState, market),
+    [market],
+  );
   const visibleWatchlist = useMemo(() => filterWatchlistByMarket(watchlist, market), [market, watchlist]);
 
   useEffect(() => {
@@ -148,6 +152,7 @@ export default function App({ onMounted }: AppProps) {
 
   // Filter criteria state
   const [criteria, setCriteria] = useWorkspaceState("app.criteria", DEFAULT_FILTER_CRITERIA);
+  const [temporaryCriteriaBackup, setTemporaryCriteriaBackup] = useState<FilterCriteria | null>(null);
 
   useEffect(() => {
     const mobile = isMobileTauriRuntime();
@@ -261,18 +266,29 @@ export default function App({ onMounted }: AppProps) {
 
   const runCurrentCriteriaBacktest = useCallback((screenSpec?: AdaptiveScreenRequest, criteriaSnapshot?: FilterCriteria) => {
     setBacktestSource("criteria");
-    setBacktestRouteRequest((previous) => nextBacktestRouteRequest(
-      previous,
+    const next = nextBacktestRouteRequest(
+      null,
       "criteria",
       screenSpec,
       criteriaSnapshot,
-    ));
+      lastBacktestRequestIdRef.current,
+    );
+    lastBacktestRequestIdRef.current = next.requestId;
+    setBacktestRouteRequest(next);
     navigate("backtest");
   }, [navigate, setBacktestSource]);
 
   const runWatchlistBacktest = useCallback(() => {
     setBacktestSource("watchlist");
-    setBacktestRouteRequest((previous) => nextBacktestRouteRequest(previous, "watchlist"));
+    const next = nextBacktestRouteRequest(
+      null,
+      "watchlist",
+      undefined,
+      undefined,
+      lastBacktestRequestIdRef.current,
+    );
+    lastBacktestRequestIdRef.current = next.requestId;
+    setBacktestRouteRequest(next);
     navigate("backtest");
   }, [navigate, setBacktestSource]);
 
@@ -287,18 +303,22 @@ export default function App({ onMounted }: AppProps) {
     navigate("news");
   }, [navigate, setSelectedStock]);
   const applyEvolutionCriteria = useCallback((next: ScreenCriteria) => {
+    setTemporaryCriteriaBackup((existing) => existing ?? criteria);
     setCriteria((previous) => ({
       ...previous,
       minRoe: next.min_roe == null ? previous.minRoe : String(next.min_roe * 100),
       maxPe: next.max_pe == null ? previous.maxPe : String(next.max_pe),
       maxPb: next.max_pb == null ? previous.maxPb : String(next.max_pb),
       minMcap: next.min_market_cap_billion == null ? previous.minMcap : String(next.min_market_cap_billion),
-      industry: next.industry ?? previous.industry,
-      marketScope: next.market_scope ?? previous.marketScope,
       resultLimit: next.limit ?? previous.resultLimit,
       scoreProfile: next.score_profile ?? previous.scoreProfile,
     }));
-  }, []);
+  }, [criteria, setCriteria]);
+  const restoreTemporaryCriteria = useCallback(() => {
+    if (!temporaryCriteriaBackup) return;
+    setCriteria(temporaryCriteriaBackup);
+    setTemporaryCriteriaBackup(null);
+  }, [setCriteria, temporaryCriteriaBackup]);
   const handoffToAgent = useCallback((prompt: string) => {
     setAgentDraftRequest((prev) => ({ prompt, requestId: (prev?.requestId ?? 0) + 1 }));
     navigate("agent");
@@ -387,6 +407,7 @@ export default function App({ onMounted }: AppProps) {
         <div className="workbench-notices">
       {!credentialsReady && <p role="status">密钥正在初始化，可继续本地编辑；模型提交与设置保存暂不可用。</p>}
       {credentialError && <PanelFeedback kind="error" title="密钥保存状态" description={credentialError} action={credentialMigrationPending ? <button type="button" onClick={() => void retryCredentialMigration()}>重试安全迁移</button> : undefined} />}
+      {temporaryCriteriaBackup && <PanelFeedback kind="empty" title="已临时应用情绪筛选候选" description="当前筛选条件为研究候选临时覆盖，不影响正式评分权重，也不改动行业与板块保护字段。" action={<button type="button" className="action-btn" onClick={restoreTemporaryCriteria}>恢复应用前条件</button>} />}
         </div>
         {view === "screen" && (
           market === "hk" ? null : <FilterBar status={marketStatus} onStatusChange={setMarketStatus} />
@@ -399,14 +420,14 @@ export default function App({ onMounted }: AppProps) {
                 <WorkspaceErrorBoundary label="港股选股"><ScreenPanel
                   active={view === "screen"}
                   market="hk" criteria={criteria} onCriteriaChange={setCriteria}
-                  watchlist={visibleWatchlist} onWatchlistChange={setWatchlist}
+                  watchlist={visibleWatchlist} onWatchlistChange={setMarketWatchlist}
                   onObserveStock={observeStock} onNewsStock={openNewsForStock}
                   onRunBacktest={runCurrentCriteriaBacktest} mobileRuntime={mobileRuntime}
                   onMarketDataChanged={refreshMarketStatus}
                 /></WorkspaceErrorBoundary>
               </div> : <WorkspaceErrorBoundary label="选股"><ScreenPanel
                 active={view === "screen"}
-                criteria={criteria} onCriteriaChange={setCriteria} watchlist={visibleWatchlist} onWatchlistChange={setWatchlist}
+                criteria={criteria} onCriteriaChange={setCriteria} watchlist={visibleWatchlist} onWatchlistChange={setMarketWatchlist}
                 onObserveStock={observeStock} onNewsStock={openNewsForStock} onRunBacktest={runCurrentCriteriaBacktest} mobileRuntime={mobileRuntime} marketStatus={marketStatus}
               /></WorkspaceErrorBoundary>}
             </div>
@@ -417,14 +438,14 @@ export default function App({ onMounted }: AppProps) {
                 {market === "hk" ? <HkObservePanel
                   code={hkObserveCode}
                   watchlist={visibleWatchlist}
-                  onWatchlistChange={(items) => setWatchlist([...items, ...watchlist.filter((item) => !visibleWatchlist.some((visible) => visible.code === item.code))])}
+                  onWatchlistChange={setMarketWatchlist}
                   mobileRuntime={mobileRuntime}
                   onOpenNews={openNewsForStock}
                   onAskAgent={handoffToAgent}
                   capability={marketCapability("observe") || undefined}
                   onMarketDataChanged={refreshMarketStatus}
                 /> : <WorkspaceErrorBoundary label="观察"><ObservePanel
-                  watchlist={visibleWatchlist} onWatchlistChange={setWatchlist} initialCode={observeRequest?.code || selectedStock} initialCodeRequestId={observeRequest?.requestId ?? 0}
+                  watchlist={visibleWatchlist} onWatchlistChange={setMarketWatchlist} initialCode={observeRequest?.code || selectedStock} initialCodeRequestId={observeRequest?.requestId ?? 0}
                   mobileRuntime={mobileRuntime} onOpenNews={openNewsForStock} onAskAgent={handoffToAgent}
                   capability={marketCapability("observe") || undefined}
                 /></WorkspaceErrorBoundary>}
@@ -472,7 +493,7 @@ export default function App({ onMounted }: AppProps) {
                 llmSettings={llmSettings}
                 onLlmSettingsChange={setLlmSettings}
                 watchlist={visibleWatchlist}
-                onWatchlistChange={(items) => setWatchlist(market === "hk" ? [...items, ...watchlist.filter(item => !item.code.endsWith(".HK"))] : [...items, ...watchlist.filter(item => item.code.endsWith(".HK"))])}
+                onWatchlistChange={setMarketWatchlist}
                 market={market}
                 draftPrompt={agentDraftRequest?.prompt || ""}
                 draftRequestId={agentDraftRequest?.requestId ?? 0}
@@ -484,7 +505,7 @@ export default function App({ onMounted }: AppProps) {
         {market === "hk" && view !== "agent" && view !== "news" && <WorkspaceErrorBoundary label="港股自选"><WatchlistPanel
           compact={view === "screen"}
           items={visibleWatchlist}
-          onChange={(items) => setWatchlist([...items, ...watchlist.filter((item) => !visibleWatchlist.some((visible) => visible.code === item.code))])}
+          onChange={setMarketWatchlist}
           onObserve={observeStock}
           onNews={openNewsForStock}
           onBacktest={runWatchlistBacktest}
@@ -493,7 +514,7 @@ export default function App({ onMounted }: AppProps) {
           <WorkspaceErrorBoundary label="自选股"><WatchlistPanel
             compact={view === "screen"}
             items={visibleWatchlist}
-            onChange={setWatchlist}
+            onChange={setMarketWatchlist}
             onObserve={observeStock}
             onNews={openNewsForStock}
             onBacktest={runWatchlistBacktest}

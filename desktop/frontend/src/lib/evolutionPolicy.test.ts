@@ -47,5 +47,25 @@ describe("sentiment parameter governance", () => {
     expect(proposal.templateId).toBe("insufficient-evidence-v1");
     expect(proposal.changes).toHaveLength(0);
     expect(proposal.canSaveStrategy).toBe(false);
+    expect(proposal.formalScoringEligible).toBe(false);
+  });
+
+  it("requires server-authoritative validation_id and passed verdict before saving", () => {
+    const unvalidated = buildSentimentParameterProposal(baseInput);
+    expect(unvalidated.canSaveStrategy).toBe(false);
+    expect(unvalidated.formalScoringEligible).toBe(false);
+
+    const validated = buildSentimentParameterProposal({
+      ...baseInput,
+      backtest: {
+        ...baseInput.backtest,
+        validationId: "sv-1001",
+        serverPassed: true,
+        validationTier: "research_candidate_only",
+        formalScoringEligible: false,
+      },
+    });
+    expect(validated.canSaveStrategy).toBe(true);
+    expect(validated.formalScoringEligible).toBe(false);
   });
 });
