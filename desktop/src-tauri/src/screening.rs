@@ -1393,12 +1393,8 @@ pub(crate) async fn api_legacy_screen(
     let stock_override = screen_stock_override(&app, &data, &payload)?;
     let criteria = legacy_screen_criteria_from_payload(payload)?;
     let mut result = crate::runtime::run_cpu_bound("api_legacy_screen", move || {
-        let source = match stock_override.as_deref() {
-            Some(stocks) => gp_core::StaticDataSource::with_stocks(data.as_ref(), stocks),
-            None => gp_core::StaticDataSource::new(data.as_ref()),
-        };
-        let result =
-            gp_core::screen_with_source(&source, &criteria).map_err(|error| error.to_string())?;
+        let source = financial_overlay::static_source(data.as_ref(), stock_override.as_deref().map(Vec::as_slice));
+        let result = gp_core::screen_with_source(&source, &criteria).map_err(|e| e.to_string())?;
         serde_json::to_value(result).map_err(|error| error.to_string())
     })
     .await??;
@@ -1577,12 +1573,8 @@ pub(crate) async fn api_sector_screen(
         serde_json::from_value::<gp_core::SectorScreenRequest>(local_data::core_payload(payload))
             .map_err(|error| format!("invalid sector screen request: {error}"))?;
     let mut result = crate::runtime::run_cpu_bound("api_sector_screen", move || {
-        let source = match stock_override.as_deref() {
-            Some(stocks) => gp_core::StaticDataSource::with_stocks(data.as_ref(), stocks),
-            None => gp_core::StaticDataSource::new(data.as_ref()),
-        };
-        let result = gp_core::sector_screen_with_source(&source, &request)
-            .map_err(|error| error.to_string())?;
+        let source = financial_overlay::static_source(data.as_ref(), stock_override.as_deref().map(Vec::as_slice));
+        let result = gp_core::sector_screen_with_source(&source, &request).map_err(|e| e.to_string())?;
         serde_json::to_value(result).map_err(|error| error.to_string())
     })
     .await??;
@@ -2944,29 +2936,11 @@ pub(crate) async fn prepare_trend_screen(
     let candidate_data = Arc::clone(&data);
     let candidate_stocks = stock_override.clone();
     let candidate_codes = crate::runtime::run_cpu_bound("api_trend_screen_candidates", move || {
-        if candidate_request
-            .criteria
-            .require_institution_buy_ratio_gt_sell_ratio
-        {
-            let source = match candidate_stocks.as_deref() {
-                Some(stocks) => gp_core::StaticDataSource::with_stocks(candidate_data.as_ref(), stocks),
-                None => gp_core::StaticDataSource::new(candidate_data.as_ref()),
-            };
-            let mut expanded = candidate_request.criteria.clone();
-            expanded.limit = 200.min(
-                (candidate_request.limit * 5)
-                    .max(candidate_request.criteria.limit)
-                    .max(50),
-            );
-            return gp_core::screen_with_source(&source, &expanded)
-                .map(|res| res.items.into_iter().map(|item| item.stock.code).collect())
-                .unwrap_or_default();
-        }
-        let universe = candidate_stocks
-            .as_deref()
-            .map(Vec::as_slice)
-            .unwrap_or(candidate_data.stocks.as_slice());
-        gp_core::trend_screen_candidate_codes(universe, &candidate_request)
+        financial_overlay::trend_candidate_codes(
+            candidate_data.as_ref(),
+            candidate_stocks.as_deref().map(Vec::as_slice),
+            &candidate_request,
+        )
     })
     .await?;
     let candidates = normalize_trend_prefetch_codes(candidate_codes.iter().map(String::as_str));
@@ -3004,21 +2978,8 @@ pub(crate) async fn prepare_trend_screen(
         });
     }
 
-    let start_date = crate::market_domain::dates::compact_date_key(&request.end_date)
-        .and_then(|end| chrono::NaiveDate::parse_from_str(&end, "%Y%m%d").ok())
-        .map(|end| {
-            let warmup = (end - chrono::Duration::days(210))
-                .format("%Y%m%d")
-                .to_string();
-            let requested = crate::market_domain::dates::compact_date_key(&request.start_date)
-                .unwrap_or_else(|| request.start_date.clone());
-            if requested <= warmup {
-                requested
-            } else {
-                warmup
-            }
-        })
-        .unwrap_or_else(|| request.start_date.clone());
+    let start_date =
+        financial_overlay::trend_warmup_start_date(&request.start_date, &request.end_date);
     let end_date = request.end_date.clone();
     let fetch_missing = missing.clone();
     let fetch_outcome =
@@ -3192,22 +3153,11 @@ pub(crate) async fn prepare_backtest(
         let candidate_stocks = stock_override.clone();
         let candidate_request = request.clone();
         crate::runtime::run_cpu_bound("api_backtest_candidates", move || {
-            if candidate_request
-                .criteria
-                .require_institution_buy_ratio_gt_sell_ratio
-            {
-                return backtest_history_requirements(
-                    candidate_data.as_ref(),
-                    candidate_stocks.as_deref().map(Vec::as_slice),
-                    &candidate_request,
-                )
-                .unwrap_or_default();
-            }
-            let universe = candidate_stocks
-                .as_deref()
-                .map(Vec::as_slice)
-                .unwrap_or(candidate_data.stocks.as_slice());
-            backtest_history_prefetch_codes(universe, &candidate_request)
+            financial_overlay::backtest_candidate_codes(
+                candidate_data.as_ref(),
+                candidate_stocks.as_deref().map(Vec::as_slice),
+                &candidate_request,
+            )
         })
         .await?
     };

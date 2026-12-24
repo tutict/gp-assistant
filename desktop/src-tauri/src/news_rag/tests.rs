@@ -417,11 +417,16 @@ fn news_refresh_reports_real_source_outcomes_without_counting_cached_messages() 
 
 #[tokio::test]
 async fn cn_news_enrichment_reuses_original_summary_and_excludes_other_stocks() {
+    let recent_day = (chrono::Utc::now().date_naive() - chrono::Duration::days(1))
+        .format("%Y-%m-%d")
+        .to_string();
+    let published_at = format!("{recent_day} 09:00:00");
+    let url = format!("https://finance.sina.com.cn/stock/s/{recent_day}/doc-cn-fixture.shtml");
     let cached = json!({"id":"cn-cached","title":"华安证券发布业务进展","summary":"华安证券发布业务进展",
             "article_summary":"证券经纪和资产管理业务持续发展。","article_summary_status":"available",
             "article_summary_fetched_at_epoch_ms":1794448920000_i64,"fetched_at_epoch_ms":1794448800000_i64,
-            "published_at":"2026-11-12 09:00:00","stock_codes":["600909.SH"],
-            "url":"https://finance.sina.com.cn/stock/s/2026-11-12/doc-cn-fixture.shtml"});
+            "published_at":published_at,"stock_codes":["600909.SH"],
+            "url":url});
     let mut unrelated = cached.clone();
     unrelated["id"] = json!("hk-cached");
     unrelated["stock_codes"] = json!(["00700.HK"]);

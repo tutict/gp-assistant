@@ -2180,8 +2180,7 @@ async function captureNewsPageBaselines(browser, targetRoot) {
       await page.goto(deviceUrl(device, "#sectionNewsRag"), { waitUntil: "networkidle" });
       await openNewsResearchWorkspace(page);
       await disableResearchMotion(page);
-      await page.locator(".research-brief-summary").click();
-      await page.locator(".research-daily-brief[open] .research-brief-expanded")
+      await page.locator(".research-daily-brief .research-brief-counts")
         .waitFor({ state: "visible" });
       const directory = resolve(targetRoot, "news", "brief-expanded", device.name);
       mkdirSync(directory, { recursive: true });
