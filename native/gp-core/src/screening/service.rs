@@ -25,8 +25,7 @@ pub fn screen_with_mock(criteria: &ScreenCriteria) -> ScreenResult {
 }
 
 pub fn sector_screen_with_mock(request: &SectorScreenRequest) -> SectorScreenResult {
-    sector_screen_with_source(&MockDataSource, request)
-        .expect("mock data source should be valid")
+    sector_screen_with_source(&MockDataSource, request).expect("mock data source should be valid")
 }
 
 pub fn screen_with_data(data: &CoreDataSet, criteria: &ScreenCriteria) -> CoreResult<ScreenResult> {
@@ -57,9 +56,11 @@ pub fn sector_screen_with_source(
     request: &SectorScreenRequest,
 ) -> CoreResult<SectorScreenResult> {
     let universe = source.stocks()?;
-    Ok(sector_screen_stocks_with_evidence(universe, request, |code| {
-        source.get_capital_evidence(code)
-    }))
+    Ok(sector_screen_stocks_with_evidence(
+        universe,
+        request,
+        |code| source.get_capital_evidence(code),
+    ))
 }
 
 pub fn sector_screen_stocks(

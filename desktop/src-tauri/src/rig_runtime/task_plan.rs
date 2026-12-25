@@ -76,7 +76,9 @@ pub(super) fn resolve_personal_learning_card(
         }
     });
     match personal_learning {
-        Some(ref learning) if learning.enabled && !learning.paused && learning.method_body.is_some() => {
+        Some(ref learning)
+            if learning.enabled && !learning.paused && learning.method_body.is_some() =>
+        {
             if is_remote_llm && !learning.allow_remote_learning_llm {
                 (
                     None,
@@ -227,7 +229,8 @@ pub(super) fn build_agent_task_plan(
         || lower.contains("利空")
         || lower.contains("news")
         || lower.contains("rag");
-    let has_backtest = lower.contains("回测") || lower.contains("组合") || lower.contains("backtest");
+    let has_backtest =
+        lower.contains("回测") || lower.contains("组合") || lower.contains("backtest");
     let has_trend = lower.contains("趋势") || lower.contains("trend");
     let has_screen = lower.contains("选股")
         || lower.contains("筛选")
@@ -315,7 +318,13 @@ pub(super) fn build_agent_task_plan(
             clarification_prompt: None,
         };
     }
-    if has_news && (!securities.is_empty() || has_retained_context || has_supplied_evidence || has_screen || has_methodology) {
+    if has_news
+        && (!securities.is_empty()
+            || has_retained_context
+            || has_supplied_evidence
+            || has_screen
+            || has_methodology)
+    {
         return AgentTaskPlan {
             task_type: "news_evidence",
             market: market.to_string(),
@@ -354,7 +363,11 @@ pub(super) fn build_agent_task_plan(
         && !has_screen
     {
         let market_label = if market == "hk" { "港股" } else { "A 股" };
-        let sample_code = if market == "hk" { "00700.HK" } else { "600519.SH" };
+        let sample_code = if market == "hk" {
+            "00700.HK"
+        } else {
+            "600519.SH"
+        };
         let prompt = format!(
             "当前问题缺少明确的目标证券范围（当前市场：{market_label}）。请补充股票代码或公司简称（例如 {sample_code}），再继续研究。"
         );
@@ -401,7 +414,11 @@ pub(super) fn build_agent_task_plan(
         || message.trim().chars().count() <= 12;
     if has_deictic_or_ambiguous_target {
         let market_label = if market == "hk" { "港股" } else { "A 股" };
-        let sample_code = if market == "hk" { "00700.HK" } else { "600519.SH" };
+        let sample_code = if market == "hk" {
+            "00700.HK"
+        } else {
+            "600519.SH"
+        };
         let prompt = format!(
             "当前问题缺少明确的目标证券范围或任务类型（当前市场：{market_label}）。请补充股票代码/简称（例如 {sample_code}），或明确说明需要全市场选股、趋势筛选、回测还是消息证据检索。"
         );
@@ -485,7 +502,10 @@ pub(super) fn evidence_items_from_news_output(output: &Value, start_index: usize
         .collect()
 }
 
-pub(super) fn merge_model_invoked_tools(base_response: &mut Value, invoked: Vec<(String, Value, Value)>) {
+pub(super) fn merge_model_invoked_tools(
+    base_response: &mut Value,
+    invoked: Vec<(String, Value, Value)>,
+) {
     if invoked.is_empty() {
         return;
     }
@@ -540,7 +560,11 @@ pub(super) fn merge_model_invoked_tools(base_response: &mut Value, invoked: Vec<
         evidence.extend(extra_evidence);
     }
     if let Some(news_output) = extra_news_meta {
-        for key in ["evidence_status", "remote_evidence_policy", "shared_retrieval_contract"] {
+        for key in [
+            "evidence_status",
+            "remote_evidence_policy",
+            "shared_retrieval_contract",
+        ] {
             if let Some(val) = news_output.get(key) {
                 root.insert(key.to_string(), val.clone());
             }
@@ -602,7 +626,8 @@ pub(super) async fn run_deterministic_baseline(
                     let summary = tool_result_summary(&output);
                     if tool == "news_evidence" {
                         news_meta = Some(output.clone());
-                        let unpacked = evidence_items_from_news_output(&output, evidence_items.len());
+                        let unpacked =
+                            evidence_items_from_news_output(&output, evidence_items.len());
                         if !unpacked.is_empty() {
                             evidence_items.extend(unpacked);
                         } else {
@@ -663,15 +688,20 @@ pub(super) async fn run_deterministic_baseline(
             "data": {"observe": outputs.first().cloned().unwrap_or(Value::Null), "news": outputs.get(1).cloned().unwrap_or(Value::Null)}
         });
         if let Some(news_output) = news_meta {
-            for key in ["evidence_status", "remote_evidence_policy", "fact_supported", "shared_retrieval_contract"] {
+            for key in [
+                "evidence_status",
+                "remote_evidence_policy",
+                "fact_supported",
+                "shared_retrieval_contract",
+            ] {
                 if let Some(val) = news_output.get(key) {
                     resp[key] = val.clone();
                 }
             }
             let all_community = !evidence_items.is_empty()
-                && evidence_items
-                    .iter()
-                    .all(|item| item.get("source_tier").and_then(Value::as_str) == Some("community"));
+                && evidence_items.iter().all(|item| {
+                    item.get("source_tier").and_then(Value::as_str) == Some("community")
+                });
             resp["community_only"] = json!(all_community);
         }
         return Ok(resp);
@@ -754,7 +784,13 @@ pub(super) async fn run_deterministic_baseline(
         "warnings": warnings, "next_actions": [], "data": output
     });
     if tool == "news_evidence" {
-        for key in ["evidence_status", "remote_evidence_policy", "community_only", "fact_supported", "shared_retrieval_contract"] {
+        for key in [
+            "evidence_status",
+            "remote_evidence_policy",
+            "community_only",
+            "fact_supported",
+            "shared_retrieval_contract",
+        ] {
             if let Some(val) = resp["data"].get(key).cloned() {
                 resp[key] = val;
             }
@@ -762,7 +798,6 @@ pub(super) async fn run_deterministic_baseline(
     }
     Ok(resp)
 }
-
 
 #[cfg(test)]
 mod tests {
@@ -845,12 +880,24 @@ mod tests {
             ))
             .unwrap();
         assert_eq!(outcome.response["task_plan"]["task_type"], "news_evidence");
-        assert_eq!(outcome.response["shared_retrieval_contract"], "research-evidence-v2");
-        assert_eq!(outcome.response["evidence_status"]["status"], "community_only");
+        assert_eq!(
+            outcome.response["shared_retrieval_contract"],
+            "research-evidence-v2"
+        );
+        assert_eq!(
+            outcome.response["evidence_status"]["status"],
+            "community_only"
+        );
         assert_eq!(outcome.response["evidence_summary"][0]["citation_id"], "C1");
-        assert_eq!(outcome.response["evidence_summary"][0]["source_tier"], "community");
+        assert_eq!(
+            outcome.response["evidence_summary"][0]["source_tier"],
+            "community"
+        );
         assert_eq!(outcome.response["harness"]["model_used"], false);
-        assert_eq!(outcome.response["harness"]["model_outcome"], "policy_rejected");
+        assert_eq!(
+            outcome.response["harness"]["model_outcome"],
+            "policy_rejected"
+        );
     }
 
     #[test]
@@ -901,6 +948,9 @@ mod tests {
             "quick_agent_v1",
             Some("test-model"),
         );
-        assert!(rejected.is_err(), "community-only synthesis must fail closed");
+        assert!(
+            rejected.is_err(),
+            "community-only synthesis must fail closed"
+        );
     }
 }

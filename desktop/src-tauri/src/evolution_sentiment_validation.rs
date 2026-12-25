@@ -4,7 +4,8 @@ use tauri::AppHandle;
 
 use super::with_store;
 
-pub(super) const ALLOWED_SENTIMENT_STAGES: [&str; 5] = ["过热", "降温", "中性／分歧", "低迷", "修复"];
+pub(super) const ALLOWED_SENTIMENT_STAGES: [&str; 5] =
+    ["过热", "降温", "中性／分歧", "低迷", "修复"];
 const ALLOWED_SENTIMENT_FIELDS: [&str; 11] = [
     "min_roe",
     "max_pe",
@@ -88,7 +89,11 @@ fn canonicalize_sentiment_criteria(criteria: &Value) -> Value {
     Value::Object(map)
 }
 
-pub(super) fn sentiment_validation_hash(stage: &str, changes: &[Value], criteria: &Value) -> String {
+pub(super) fn sentiment_validation_hash(
+    stage: &str,
+    changes: &[Value],
+    criteria: &Value,
+) -> String {
     let canonical_changes = canonicalize_sentiment_changes(changes);
     let canonical_criteria = canonicalize_sentiment_criteria(criteria);
     let mut hasher = Sha256::new();
@@ -120,7 +125,9 @@ pub(super) fn validate_sentiment_changes_and_criteria(
     allow_empty_changes_for_legacy_rollback: bool,
 ) -> Result<Value, String> {
     if !ALLOWED_SENTIMENT_STAGES.contains(&stage) {
-        return Err(format!("invalid or insufficient-evidence sentiment stage: {stage}"));
+        return Err(format!(
+            "invalid or insufficient-evidence sentiment stage: {stage}"
+        ));
     }
     if changes.is_empty() && !allow_empty_changes_for_legacy_rollback {
         return Err("strategies require at least one whitelisted parameter change".into());
@@ -181,7 +188,10 @@ pub(super) fn validate_sentiment_changes_and_criteria(
     Ok(canonicalize_sentiment_criteria(&Value::Object(computed)))
 }
 
-pub(super) fn evaluate_sentiment_backtest_gates(baseline: &Value, candidate: &Value) -> (bool, Vec<String>) {
+pub(super) fn evaluate_sentiment_backtest_gates(
+    baseline: &Value,
+    candidate: &Value,
+) -> (bool, Vec<String>) {
     let mut reasons = Vec::new();
     let base_returned = baseline
         .get("returned")
@@ -240,7 +250,6 @@ pub(super) fn evaluate_sentiment_backtest_gates(baseline: &Value, candidate: &Va
     (reasons.is_empty(), reasons)
 }
 
-
 fn extract_backtest_metrics_summary(raw: &Value) -> Value {
     let metrics = raw.get("metrics").unwrap_or(&Value::Null);
     json!({
@@ -261,7 +270,12 @@ fn resolve_sentiment_validation_window(payload: &Value) -> Result<(String, Strin
     let default_end = today;
     let default_start = default_end - chrono::Duration::days(180);
     let parse_compact = |key: &str| -> Result<Option<chrono::NaiveDate>, String> {
-        let Some(raw) = payload.get(key).and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) else {
+        let Some(raw) = payload
+            .get(key)
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        else {
             return Ok(None);
         };
         let compact = crate::market_domain::dates::compact_date_key(raw)
@@ -289,7 +303,9 @@ pub(super) async fn validate_sentiment_strategy(
     payload: Value,
 ) -> Result<Value, String> {
     if payload.get("scoring_parameters").is_some() {
-        return Err("sentiment candidate validation cannot accept formal scoring_parameters".into());
+        return Err(
+            "sentiment candidate validation cannot accept formal scoring_parameters".into(),
+        );
     }
     let stage = payload
         .get("stage")
@@ -391,4 +407,3 @@ pub(super) async fn validate_sentiment_strategy(
         )
     })
 }
-

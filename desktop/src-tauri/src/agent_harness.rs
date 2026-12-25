@@ -184,8 +184,7 @@ pub(crate) fn merge_model_response(
             .all(|item| item.get("source_tier").and_then(Value::as_str) == Some("community"));
     if community_only_catalog {
         return Err(
-            "agent model synthesis rejected: only community-tier evidence is available"
-                .to_string(),
+            "agent model synthesis rejected: only community-tier evidence is available".to_string(),
         );
     }
     let hk_analysis = tool_response.get("market").and_then(Value::as_str) == Some("hk");

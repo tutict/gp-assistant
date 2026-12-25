@@ -344,12 +344,18 @@ pub(crate) async fn read_bounded_response_bytes(
         .content_length()
         .is_some_and(|length| length > limit as u64)
     {
-        return Err(format!("{label}响应超过读取上限（{} MiB）", limit / (1024 * 1024)));
+        return Err(format!(
+            "{label}响应超过读取上限（{} MiB）",
+            limit / (1024 * 1024)
+        ));
     }
     let mut bytes = Vec::new();
     while let Some(chunk) = response.chunk().await.map_err(|error| error.to_string())? {
         if chunk.len() > limit - bytes.len() {
-            return Err(format!("{label}响应超过读取上限（{} MiB）", limit / (1024 * 1024)));
+            return Err(format!(
+                "{label}响应超过读取上限（{} MiB）",
+                limit / (1024 * 1024)
+            ));
         }
         bytes.extend_from_slice(&chunk);
     }

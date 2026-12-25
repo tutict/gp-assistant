@@ -101,7 +101,8 @@ pub(super) fn validate_model_evidence_against_catalog(
     Ok(())
 }
 
-const ALLOWED_BRACKETED_E_ACRONYMS: [&str; 6] = ["[EPS]", "[EBITDA]", "[EBIT]", "[ETF]", "[ESG]", "[EV]"];
+const ALLOWED_BRACKETED_E_ACRONYMS: [&str; 6] =
+    ["[EPS]", "[EBITDA]", "[EBIT]", "[ETF]", "[ESG]", "[EV]"];
 
 fn validate_evidence_refs_in_set(
     text: &str,

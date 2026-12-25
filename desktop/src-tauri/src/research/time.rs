@@ -20,13 +20,17 @@ pub(in crate::research) fn normalized_research_timestamp(
         timestamp.naive_utc()
     } else if let Ok(timestamp) = chrono::DateTime::parse_from_rfc2822(trimmed) {
         timestamp.naive_utc()
-    } else if let Ok(timestamp) = chrono::DateTime::parse_from_str(trimmed, "%Y-%m-%d %H:%M:%S%.f%:z")
-        .or_else(|_| chrono::DateTime::parse_from_str(trimmed, "%Y-%m-%d %H:%M:%S%:z"))
-        .or_else(|_| chrono::DateTime::parse_from_str(trimmed, "%Y-%m-%d %H:%M:%S%.f%z"))
-        .or_else(|_| chrono::DateTime::parse_from_str(trimmed, "%Y-%m-%d %H:%M:%S%z"))
+    } else if let Ok(timestamp) =
+        chrono::DateTime::parse_from_str(trimmed, "%Y-%m-%d %H:%M:%S%.f%:z")
+            .or_else(|_| chrono::DateTime::parse_from_str(trimmed, "%Y-%m-%d %H:%M:%S%:z"))
+            .or_else(|_| chrono::DateTime::parse_from_str(trimmed, "%Y-%m-%d %H:%M:%S%.f%z"))
+            .or_else(|_| chrono::DateTime::parse_from_str(trimmed, "%Y-%m-%d %H:%M:%S%z"))
     {
         timestamp.naive_utc()
-    } else if let Some(utc_body) = trimmed.strip_suffix('Z').or_else(|| trimmed.strip_suffix('z')) {
+    } else if let Some(utc_body) = trimmed
+        .strip_suffix('Z')
+        .or_else(|| trimmed.strip_suffix('z'))
+    {
         chrono::NaiveDateTime::parse_from_str(utc_body, "%Y-%m-%dT%H:%M:%S%.f")
             .or_else(|_| chrono::NaiveDateTime::parse_from_str(utc_body, "%Y-%m-%d %H:%M:%S%.f"))
             .ok()?

@@ -4033,9 +4033,16 @@ fn institution_buy_ratio_filter_rejects_missing_or_non_net_buy_and_matches_evide
         ..CoreDataSet::default()
     };
     let result = screen_with_data(&data, &criteria).expect("screen_with_data should succeed");
-    let codes: Vec<&str> = result.items.iter().map(|row| row.stock.code.as_str()).collect();
+    let codes: Vec<&str> = result
+        .items
+        .iter()
+        .map(|row| row.stock.code.as_str())
+        .collect();
     assert_eq!(codes, vec!["600001.SH"]);
-    assert!(result.notes.iter().any(|note| note.contains("机构净买入规则已启用")));
+    assert!(result
+        .notes
+        .iter()
+        .any(|note| note.contains("机构净买入规则已启用")));
 
     // Direct StockItem ratio fields: only finite buy > sell passes.
     let direct_universe = vec![
@@ -4068,7 +4075,11 @@ fn institution_buy_ratio_filter_rejects_missing_or_non_net_buy_and_matches_evide
         },
     ];
     let direct = screen_stocks(&direct_universe, &criteria);
-    let direct_codes: Vec<&str> = direct.items.iter().map(|row| row.stock.code.as_str()).collect();
+    let direct_codes: Vec<&str> = direct
+        .items
+        .iter()
+        .map(|row| row.stock.code.as_str())
+        .collect();
     assert_eq!(direct_codes, vec!["600011.SH"]);
     assert!(
         direct.notes.iter().any(|note| note.contains("2/3")),
@@ -4121,7 +4132,9 @@ fn trend_screen_evaluates_ma120_bearish_stack_and_true_60d_return() {
     let mut bull_bars = Vec::new();
     let mut bear_bars = Vec::new();
     for day in 0..130_i64 {
-        let date = (start + chrono::Duration::days(day)).format("%Y%m%d").to_string();
+        let date = (start + chrono::Duration::days(day))
+            .format("%Y%m%d")
+            .to_string();
         let bull_close = 80.0 + day as f64 * 0.6;
         bull_bars.push(HistoryBar {
             date: date.clone(),
@@ -4160,7 +4173,11 @@ fn trend_screen_evaluates_ma120_bearish_stack_and_true_60d_return() {
         limit: 10,
     };
     let result = trend_screen_with_data(&data, &request).expect("trend screen should run");
-    let codes: Vec<&str> = result.items.iter().map(|row| row.stock.code.as_str()).collect();
+    let codes: Vec<&str> = result
+        .items
+        .iter()
+        .map(|row| row.stock.code.as_str())
+        .collect();
     assert_eq!(
         codes,
         vec!["600101.SH"],
@@ -4172,7 +4189,9 @@ fn trend_screen_evaluates_ma120_bearish_stack_and_true_60d_return() {
     let mut flat_prior = Vec::new();
     let mut strong_prior = Vec::new();
     for day in 0..120_i64 {
-        let date = (start + chrono::Duration::days(day)).format("%Y%m%d").to_string();
+        let date = (start + chrono::Duration::days(day))
+            .format("%Y%m%d")
+            .to_string();
         let tail = if day >= 99 {
             100.0 + (day - 99) as f64 * 0.5
         } else {
@@ -4225,7 +4244,12 @@ fn trend_screen_evaluates_ma120_bearish_stack_and_true_60d_return() {
     let score_by_code: HashMap<&str, f64> = ret60_res
         .items
         .iter()
-        .map(|item| (item.stock.code.as_str(), item.signal.technical_score.unwrap_or(0.0)))
+        .map(|item| {
+            (
+                item.stock.code.as_str(),
+                item.signal.technical_score.unwrap_or(0.0),
+            )
+        })
         .collect();
     assert!(
         score_by_code["600104.SH"] > score_by_code["600103.SH"],
@@ -4241,7 +4265,9 @@ fn adaptive_screen_honors_primary_limit_up_to_100() {
     let start = chrono::NaiveDate::from_ymd_opt(2025, 1, 2).unwrap();
     let mut bench_bars = Vec::new();
     for day in 0..125_i64 {
-        let date = (start + chrono::Duration::days(day)).format("%Y%m%d").to_string();
+        let date = (start + chrono::Duration::days(day))
+            .format("%Y%m%d")
+            .to_string();
         let close = 3000.0 + day as f64 * 3.0;
         bench_bars.push(HistoryBar {
             date,
@@ -4268,7 +4294,9 @@ fn adaptive_screen_honors_primary_limit_up_to_100() {
 
         let mut bars = Vec::new();
         for day in 0..125_i64 {
-            let date = (start + chrono::Duration::days(day)).format("%Y%m%d").to_string();
+            let date = (start + chrono::Duration::days(day))
+                .format("%Y%m%d")
+                .to_string();
             let close = 20.0 + (idx % 10) as f64 + day as f64 * 0.1;
             bars.push(HistoryBar {
                 date,
@@ -4342,7 +4370,11 @@ fn custom_graph_screen_preserves_requested_sort_field_and_direction() {
         ..GraphScreenRequest::default()
     };
     let result = graph_screen_stocks(&[high_pe_high_score, low_pe_low_score], &[], &request);
-    let codes: Vec<&str> = result.items.iter().map(|item| item.stock.code.as_str()).collect();
+    let codes: Vec<&str> = result
+        .items
+        .iter()
+        .map(|item| item.stock.code.as_str())
+        .collect();
     assert_eq!(
         codes,
         vec!["600201.SH", "600202.SH"],

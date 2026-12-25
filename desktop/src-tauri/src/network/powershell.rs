@@ -574,7 +574,10 @@ pub(super) mod response_limit_tests {
     fn powershell_rejects_non_http_schemes() {
         let file_err = powershell_http_get_response("file:///C:/Windows/win.ini", 2)
             .expect_err("file:// scheme must be rejected before spawning PowerShell");
-        assert!(file_err.contains("http/https"), "unexpected error: {file_err}");
+        assert!(
+            file_err.contains("http/https"),
+            "unexpected error: {file_err}"
+        );
         let ftp_err = powershell_http_get_response_with_headers(
             "ftp://example.com/resource.txt",
             2,
@@ -582,7 +585,10 @@ pub(super) mod response_limit_tests {
             "",
         )
         .expect_err("ftp:// scheme must be rejected");
-        assert!(ftp_err.contains("http/https"), "unexpected error: {ftp_err}");
+        assert!(
+            ftp_err.contains("http/https"),
+            "unexpected error: {ftp_err}"
+        );
     }
 
     #[test]

@@ -65,10 +65,7 @@ pub(crate) async fn api_research_mark_read(
     .await?
 }
 
-pub(crate) fn classify_evidence_status(
-    response: &Value,
-    as_of: Option<&str>,
-) -> Value {
+pub(crate) fn classify_evidence_status(response: &Value, as_of: Option<&str>) -> Value {
     let citations = response
         .get("citations")
         .and_then(Value::as_array)
@@ -102,10 +99,7 @@ pub(crate) fn classify_evidence_status(
             "仅命中社区讨论线索，不能单独支撑事实结论。",
         )
     } else if stale_count == citations.len() {
-        (
-            "stale",
-            "命中证据发布时间较早，需补充最新公告或研报复核。",
-        )
+        ("stale", "命中证据发布时间较早，需补充最新公告或研报复核。")
     } else if unavailable_count > 0 {
         (
             "partial_unavailable",
@@ -146,8 +140,14 @@ pub(crate) fn enrich_shared_evidence_payload(
                 .filter(|value| !value.trim().is_empty())
                 .map(str::to_string)
                 .unwrap_or_else(|| format!("C{}", index + 1));
-            object.insert("citation_id".to_string(), Value::String(citation_id.clone()));
-            object.insert("evidence_id".to_string(), Value::String(format!("E{}", index + 1)));
+            object.insert(
+                "citation_id".to_string(),
+                Value::String(citation_id.clone()),
+            );
+            object.insert(
+                "evidence_id".to_string(),
+                Value::String(format!("E{}", index + 1)),
+            );
             let unavailable = object
                 .get("unavailable")
                 .and_then(Value::as_bool)

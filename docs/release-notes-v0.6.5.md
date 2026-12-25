@@ -46,11 +46,11 @@ v0.6.5 在保持研究定位与冻结架构契约的前提下，完成了 Agent/
 
 - `adaptive_swing_v1` 严格样本外发布门槛仍缺少全市场点时（PIT）历史因子快照数据，本版本不宣称该严格门槛已通过；情绪参数候选同样保持 `research_candidate_only`，不改写正式评分权重。
 - 内置 GEPA 评测集（`agent-gepa-eval-v1`）为合成基线集，不作为真实用户对话效果证明。
-- 本次提交仅完成源码版本元数据升级与发版说明准备，尚未构建或上传 Windows 安装包与 Android 签名 APK，亦未执行真机安装验收。
+- 已完成 Windows x64 NSIS 安装包与 Android ARM64 签名 APK 的正式构建，并核验版本元数据、Android APK 签名与 SHA-256。尚未执行 Windows 或 Android 真机安装与升级验收。
 
-## 发布产物（待正式打包生成）
+## 发布产物
 
 | 平台 | 目标附件名 | 版本元数据 | 状态 |
 | --- | --- | --- | --- |
-| Windows x64 | `guxuanyou_0.6.5_windows_x64_setup.exe` | `0.6.5`（Authenticode `NotSigned`） | 待构建打包并补充大小与 SHA-256 |
-| Android ARM64 | `guxuanyou_0.6.5_android_aarch64_release_signed.apk` | `applicationId=com.tutict.stockoptimizer`, `versionName=0.6.5`, `versionCode=605` | 待构建签名并补充大小与 SHA-256 |
+| Windows x64 | `guxuanyou_0.6.5_windows_x64_setup.exe` | 34.56 MiB；`0.6.5`；Authenticode `NotSigned` | SHA-256 `E9F90320E4FACBD64707086FF0570DB6A42817FDAC33CC72E8B22270432BD453` |
+| Android ARM64 | `guxuanyou_0.6.5_android_aarch64_release_signed.apk` | 40.71 MiB；`applicationId=com.tutict.stockoptimizer`；`versionName=0.6.5`；`versionCode=605` | SHA-256 `DB1A22F783137F00D7FC4422E689C50BCEB33C2A04FC59DF036A3FF6389F2995`；APK v2/v3 签名通过，证书 SHA-256 `9413a80ba4bf90ef051f3528fbf273ac99cd28e16e386f844889b967929fb191` |

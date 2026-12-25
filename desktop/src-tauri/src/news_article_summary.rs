@@ -231,7 +231,10 @@ pub(super) async fn enrich(
                 }
                 bytes.extend_from_slice(&chunk);
             }
-            Ok(super::decode_news_http_text(&bytes, content_type.as_deref()))
+            Ok(super::decode_news_http_text(
+                &bytes,
+                content_type.as_deref(),
+            ))
         })
         .await,
     )
@@ -335,7 +338,8 @@ where
     futures::pin_mut!(work);
     let deadline = tokio::time::Instant::now() + Duration::from_secs(25);
     let mut enriched = 0;
-    while let Ok(Some((indices, url, summary))) = tokio::time::timeout_at(deadline, work.next()).await
+    while let Ok(Some((indices, url, summary))) =
+        tokio::time::timeout_at(deadline, work.next()).await
     {
         let fetched_at = super::epoch_millis();
         for index in indices {

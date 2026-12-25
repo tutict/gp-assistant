@@ -127,8 +127,7 @@ pub(crate) async fn synthesize_research_answer(
         ],
         "temperature": config.temperature,
     });
-    let retry_without_json_mode =
-        config.json_mode && config.api_format != "anthropic_messages";
+    let retry_without_json_mode = config.json_mode && config.api_format != "anthropic_messages";
     if retry_without_json_mode {
         request["response_format"] = json!({"type": "json_object"});
     }
@@ -436,7 +435,10 @@ pub(super) fn adapt_news_llm_request(request: &Value, api_format: &str) -> Value
     })
 }
 
-pub(super) fn news_llm_response_content<'a>(response: &'a Value, api_format: &str) -> Option<&'a str> {
+pub(super) fn news_llm_response_content<'a>(
+    response: &'a Value,
+    api_format: &str,
+) -> Option<&'a str> {
     match api_format {
         "openai_responses" => response
             .get("output_text")

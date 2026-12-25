@@ -109,13 +109,13 @@ fn canonical_tool_status(status: &str) -> &'static str {
 
 mod run_cancellation;
 mod task_plan;
-use task_plan::{build_agent_task_plan, merge_model_invoked_tools, run_deterministic_baseline};
 #[cfg(all(
     feature = "gepa-lab",
     any(target_os = "windows", target_os = "android")
 ))]
 pub(crate) use run_cancellation::is_run_registered;
 pub(crate) use run_cancellation::{register_run, request_cancel, unregister_run, RunCancellation};
+use task_plan::{build_agent_task_plan, merge_model_invoked_tools, run_deterministic_baseline};
 
 fn governed_model_outcome(outcome: &str) -> &'static str {
     match outcome {
@@ -1863,10 +1863,9 @@ where
         payload.get("as_of").and_then(Value::as_str),
     );
     if task_plan.needs_clarification && retained.is_none() {
-        let clarification = task_plan
-            .clarification_prompt
-            .clone()
-            .unwrap_or_else(|| "请补充目标证券代码、研究主题或时间范围，以便执行针对性本地取证。".to_string());
+        let clarification = task_plan.clarification_prompt.clone().unwrap_or_else(|| {
+            "请补充目标证券代码、研究主题或时间范围，以便执行针对性本地取证。".to_string()
+        });
         let response = add_runtime_harness(
             json!({
                 "market": market,
@@ -1973,11 +1972,7 @@ where
             Ok(RigAgentOutcome { response })
         }
         RunMode::Model => {
-            if base_response
-                .get("community_only")
-                .and_then(Value::as_bool)
-                == Some(true)
-            {
+            if base_response.get("community_only").and_then(Value::as_bool) == Some(true) {
                 if let Some(warnings) = base_response
                     .get_mut("warnings")
                     .and_then(Value::as_array_mut)
@@ -2023,7 +2018,8 @@ where
             sink(status_event(&run_id, "model", "Rig 模型综合", 70));
             let resolved_prompt = prompt_upgrade::resolve_prompt(mode, prompt_app.as_ref());
             let llm_value = payload.get("llm");
-            let (personal_card, personal_learning_meta) = task_plan::resolve_personal_learning_card(prompt_app.as_ref(), &payload, llm_value);
+            let (personal_card, personal_learning_meta) =
+                task_plan::resolve_personal_learning_card(prompt_app.as_ref(), &payload, llm_value);
             let system_prompt = compose_system_prompt(
                 &resolved_prompt.text,
                 payload.get("method_card").and_then(Value::as_str),
@@ -4491,7 +4487,17 @@ pub(crate) async fn api_agent_stream(
                     eprintln!("agent run ledger completion failed: {error}");
                 }
             }
-            task_plan::ingest_personal_learning_sample(app.clone(), learning_user_scope, learning_run_id, learning_conversation_id, learning_mode, learning_question, response.clone(), captured_events.clone()).await;
+            task_plan::ingest_personal_learning_sample(
+                app.clone(),
+                learning_user_scope,
+                learning_run_id,
+                learning_conversation_id,
+                learning_mode,
+                learning_question,
+                response.clone(),
+                captured_events.clone(),
+            )
+            .await;
             Ok(response)
         }
         Err(error) => {
@@ -4828,5 +4834,4 @@ mod credential_resolution_tests {
         .unwrap();
         assert!(!format!("{config:?}").contains("synthetic-debug-secret"));
     }
-
 }

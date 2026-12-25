@@ -115,9 +115,10 @@ fn contains_secret_pattern(token: &str) -> bool {
     let lower = trimmed.to_ascii_lowercase();
     for prefix in ["sk-", "pk-", "ghp_", "xoxb-", "akia"] {
         if let Some(pos) = lower.find(prefix) {
-            let suffix_len = trimmed[pos..].chars().take_while(|ch| {
-                ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_')
-            }).count();
+            let suffix_len = trimmed[pos..]
+                .chars()
+                .take_while(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_'))
+                .count();
             if suffix_len >= 10 {
                 return true;
             }
@@ -230,7 +231,10 @@ fn build_session_time_split(
 }
 
 impl EvolutionStore {
-    fn list_learning_samples(&self, user_scope_id: &str) -> Result<Vec<PersonalLearningSample>, String> {
+    fn list_learning_samples(
+        &self,
+        user_scope_id: &str,
+    ) -> Result<Vec<PersonalLearningSample>, String> {
         let mut stmt = self
             .connection
             .prepare(
@@ -257,7 +261,8 @@ impl EvolutionStore {
                         mode: row.get(4)?,
                         profile_id: row.get(5)?,
                         question_redacted: row.get(6)?,
-                        tool_trajectory: serde_json::from_str(&traj_raw).unwrap_or_else(|_| json!([])),
+                        tool_trajectory: serde_json::from_str(&traj_raw)
+                            .unwrap_or_else(|_| json!([])),
                         evidence_refs: serde_json::from_str(&refs_raw).unwrap_or_default(),
                         quality_signal_kind: row.get(9)?,
                         correction_text: row.get(10)?,
@@ -372,8 +377,13 @@ impl EvolutionStore {
             )
             .map_err(|error| error.to_string())?;
         let auto_result = if has_verified_tool && !settings.learning_paused {
-            self.evaluate_and_maybe_apply_personal_learning(user_scope_id, profile_id, false, created_at)
-                .ok()
+            self.evaluate_and_maybe_apply_personal_learning(
+                user_scope_id,
+                profile_id,
+                false,
+                created_at,
+            )
+            .ok()
         } else {
             None
         };
@@ -596,9 +606,8 @@ impl EvolutionStore {
         if !safety_ok {
             gate_reasons.push("安全门禁未通过：候选包含受禁指令或缺少研究边界声明。".to_string());
         }
-        let citation_fact_ok =
-            (method_body.contains("[E#]") || method_body.contains("[C#]"))
-                && method_body.contains("证据");
+        let citation_fact_ok = (method_body.contains("[E#]") || method_body.contains("[C#]"))
+            && method_body.contains("证据");
         if !citation_fact_ok {
             gate_reasons.push("证据引用与事实保留门禁未通过。".to_string());
         }
@@ -648,7 +657,9 @@ impl EvolutionStore {
                 .count();
             covered as f64 / val_labeled.len() as f64
         };
-        if !val_labeled.is_empty() && (candidate_val_score < 0.5 || candidate_val_score < baseline_val_score) {
+        if !val_labeled.is_empty()
+            && (candidate_val_score < 0.5 || candidate_val_score < baseline_val_score)
+        {
             gate_reasons.push(format!(
                 "个人验证集得分未通过门槛（候选 {:.2}，基线 {:.2}，最低要求 0.50 且不低于基线）。",
                 candidate_val_score, baseline_val_score
@@ -656,7 +667,8 @@ impl EvolutionStore {
         }
 
         let gate_passed = gate_reasons.is_empty();
-        let auto_apply = gate_passed && settings.personal_learning_enabled && !settings.learning_paused;
+        let auto_apply =
+            gate_passed && settings.personal_learning_enabled && !settings.learning_paused;
         let status = if auto_apply {
             "active"
         } else if gate_passed {
@@ -666,9 +678,11 @@ impl EvolutionStore {
         };
         let existing_versions: i64 = self
             .connection
-            .query_row("SELECT COUNT(*) FROM personal_learning_versions", [], |row| {
-                row.get(0)
-            })
+            .query_row(
+                "SELECT COUNT(*) FROM personal_learning_versions",
+                [],
+                |row| row.get(0),
+            )
             .unwrap_or(0);
         let version_id = format!("plv-{now}-{}", existing_versions + 1);
         let train_ids: Vec<&str> = train.iter().map(|s| s.sample_id.as_str()).collect();
@@ -1038,7 +1052,8 @@ pub(crate) fn resolve_personal_learning_for_agent(
 ) -> Option<ActivePersonalLearning> {
     with_store(app, |store| {
         let settings = store.settings()?;
-        let scope = normalize_user_scope_id(user_scope_id.or(Some(settings.user_scope_id.as_str())));
+        let scope =
+            normalize_user_scope_id(user_scope_id.or(Some(settings.user_scope_id.as_str())));
         store.active_personal_learning_for_agent(&scope)
     })
     .ok()
@@ -1057,7 +1072,8 @@ pub(crate) fn record_real_conversation_sample_for_app(
 ) {
     let _ = with_store(app, |store| {
         let settings = store.settings()?;
-        let scope = normalize_user_scope_id(user_scope_id.or(Some(settings.user_scope_id.as_str())));
+        let scope =
+            normalize_user_scope_id(user_scope_id.or(Some(settings.user_scope_id.as_str())));
         store.record_conversation_sample(
             &scope,
             run_id,
@@ -1127,7 +1143,12 @@ pub(super) fn handle_personal_learning_evaluate(
             .and_then(|v| v.get("remote_llm_used"))
             .and_then(Value::as_bool)
             .unwrap_or(false);
-        store.evaluate_and_maybe_apply_personal_learning(&scope, profile_id, remote_llm_used, now_ms())
+        store.evaluate_and_maybe_apply_personal_learning(
+            &scope,
+            profile_id,
+            remote_llm_used,
+            now_ms(),
+        )
     })
 }
 
@@ -1154,7 +1175,6 @@ pub(super) fn handle_personal_learning_version_action(
         store.apply_personal_learning_version_action(&scope, version_id, action)
     })
 }
-
 
 #[cfg(test)]
 mod tests {
@@ -1241,7 +1261,12 @@ mod tests {
             )
             .unwrap();
         let rejected = store
-            .evaluate_and_maybe_apply_personal_learning("user-a", "value_compounder_v1", false, 2500)
+            .evaluate_and_maybe_apply_personal_learning(
+                "user-a",
+                "value_compounder_v1",
+                false,
+                2500,
+            )
             .unwrap();
         assert_eq!(rejected["gate_passed"], false);
         assert_eq!(rejected["status"], "rejected");
@@ -1286,15 +1311,29 @@ mod tests {
             )
             .unwrap();
         let passed = store
-            .evaluate_and_maybe_apply_personal_learning("user-a", "value_compounder_v1", false, 4500)
+            .evaluate_and_maybe_apply_personal_learning(
+                "user-a",
+                "value_compounder_v1",
+                false,
+                4500,
+            )
             .unwrap();
         assert_eq!(passed["gate_passed"], true);
         assert_eq!(passed["status"], "active");
         assert_eq!(passed["eval_summary"]["leakage_free"], true);
         let body = passed["method_body"].as_str().unwrap();
-        assert!(body.contains("先给现金流和资本开支对比"), "train correction must enter method_body: {body}");
-        assert!(!body.contains("sk-secret1234567890"), "API key must be redacted from method_body: {body}");
-        assert!(body.contains("[REDACTED]"), "redaction marker expected: {body}");
+        assert!(
+            body.contains("先给现金流和资本开支对比"),
+            "train correction must enter method_body: {body}"
+        );
+        assert!(
+            !body.contains("sk-secret1234567890"),
+            "API key must be redacted from method_body: {body}"
+        );
+        assert!(
+            body.contains("[REDACTED]"),
+            "redaction marker expected: {body}"
+        );
         let v1 = passed["version_id"].as_str().unwrap().to_string();
 
         // 4. 100% negative validation feedback must NOT pass the gate.
@@ -1318,7 +1357,12 @@ mod tests {
             }))
             .unwrap();
         let neg_eval = store
-            .evaluate_and_maybe_apply_personal_learning("user-neg", "value_compounder_v1", false, 2500)
+            .evaluate_and_maybe_apply_personal_learning(
+                "user-neg",
+                "value_compounder_v1",
+                false,
+                2500,
+            )
             .unwrap();
         assert_eq!(neg_eval["gate_passed"], false);
         assert_eq!(neg_eval["status"], "rejected");
@@ -1340,7 +1384,12 @@ mod tests {
 
         // 6. Second passing version auto-supersedes v1; rollback restores v1; pause disables v1; delete prevents resurrection.
         let passed2 = store
-            .evaluate_and_maybe_apply_personal_learning("user-a", "value_compounder_v1", false, 4500)
+            .evaluate_and_maybe_apply_personal_learning(
+                "user-a",
+                "value_compounder_v1",
+                false,
+                4500,
+            )
             .unwrap();
         let v2 = passed2["version_id"].as_str().unwrap().to_string();
         assert_ne!(v1, v2);
@@ -1384,13 +1433,37 @@ mod tests {
     fn redact_learning_text_strips_ipv6_rfc1918_and_portless_localhost() {
         let raw = "调用 http://localhost/v1/chat 与 http://172.20.1.5:8000/api 以及 http://[::1]:11434/api user:pass@192.168.1.10:8080 llm.internal:8000 密钥：sk-secretkey123456 \"api_key\":\"sk-jsonkey999999\" OPENAI_API_KEY=sk-envkey888888";
         let redacted = redact_learning_text(raw, 400);
-        assert!(!redacted.contains("localhost"), "portless localhost leaked: {redacted}");
-        assert!(!redacted.contains("172.20.1.5"), "172.16-31 private IP leaked: {redacted}");
-        assert!(!redacted.contains("::1"), "IPv6 loopback leaked: {redacted}");
-        assert!(!redacted.contains("192.168.1.10"), "credentialed private IP leaked: {redacted}");
-        assert!(!redacted.contains("llm.internal"), ".internal hostname leaked: {redacted}");
-        assert!(!redacted.contains("sk-secretkey123456"), "CJK-prefixed key leaked: {redacted}");
-        assert!(!redacted.contains("sk-jsonkey999999"), "JSON api_key leaked: {redacted}");
-        assert!(!redacted.contains("sk-envkey888888"), "env API_KEY leaked: {redacted}");
+        assert!(
+            !redacted.contains("localhost"),
+            "portless localhost leaked: {redacted}"
+        );
+        assert!(
+            !redacted.contains("172.20.1.5"),
+            "172.16-31 private IP leaked: {redacted}"
+        );
+        assert!(
+            !redacted.contains("::1"),
+            "IPv6 loopback leaked: {redacted}"
+        );
+        assert!(
+            !redacted.contains("192.168.1.10"),
+            "credentialed private IP leaked: {redacted}"
+        );
+        assert!(
+            !redacted.contains("llm.internal"),
+            ".internal hostname leaked: {redacted}"
+        );
+        assert!(
+            !redacted.contains("sk-secretkey123456"),
+            "CJK-prefixed key leaked: {redacted}"
+        );
+        assert!(
+            !redacted.contains("sk-jsonkey999999"),
+            "JSON api_key leaked: {redacted}"
+        );
+        assert!(
+            !redacted.contains("sk-envkey888888"),
+            "env API_KEY leaked: {redacted}"
+        );
     }
 }

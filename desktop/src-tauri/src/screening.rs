@@ -1393,7 +1393,10 @@ pub(crate) async fn api_legacy_screen(
     let stock_override = screen_stock_override(&app, &data, &payload)?;
     let criteria = legacy_screen_criteria_from_payload(payload)?;
     let mut result = crate::runtime::run_cpu_bound("api_legacy_screen", move || {
-        let source = financial_overlay::static_source(data.as_ref(), stock_override.as_deref().map(Vec::as_slice));
+        let source = financial_overlay::static_source(
+            data.as_ref(),
+            stock_override.as_deref().map(Vec::as_slice),
+        );
         let result = gp_core::screen_with_source(&source, &criteria).map_err(|e| e.to_string())?;
         serde_json::to_value(result).map_err(|error| error.to_string())
     })
@@ -1573,8 +1576,12 @@ pub(crate) async fn api_sector_screen(
         serde_json::from_value::<gp_core::SectorScreenRequest>(local_data::core_payload(payload))
             .map_err(|error| format!("invalid sector screen request: {error}"))?;
     let mut result = crate::runtime::run_cpu_bound("api_sector_screen", move || {
-        let source = financial_overlay::static_source(data.as_ref(), stock_override.as_deref().map(Vec::as_slice));
-        let result = gp_core::sector_screen_with_source(&source, &request).map_err(|e| e.to_string())?;
+        let source = financial_overlay::static_source(
+            data.as_ref(),
+            stock_override.as_deref().map(Vec::as_slice),
+        );
+        let result =
+            gp_core::sector_screen_with_source(&source, &request).map_err(|e| e.to_string())?;
         serde_json::to_value(result).map_err(|error| error.to_string())
     })
     .await??;

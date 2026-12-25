@@ -138,16 +138,15 @@ impl ResearchStore {
                         .get("scope_type")
                         .and_then(Value::as_str)
                         .map(str::to_string),
-                    scope_tags: metadata
-                        .get("scope_tags")
-                        .and_then(Value::as_array)
-                        .map(|values| {
+                    scope_tags: metadata.get("scope_tags").and_then(Value::as_array).map(
+                        |values| {
                             values
                                 .iter()
                                 .filter_map(Value::as_str)
                                 .map(str::to_string)
                                 .collect()
-                        }),
+                        },
+                    ),
                     mapped_stock_codes: metadata
                         .get("mapped_stock_codes")
                         .and_then(Value::as_array)

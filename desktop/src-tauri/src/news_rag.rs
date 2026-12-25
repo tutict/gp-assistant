@@ -24,8 +24,8 @@ mod llm;
 #[path = "news_rag/transport.rs"]
 pub(crate) mod transport;
 
-pub(crate) use llm::synthesize_research_answer;
 use llm::apply_llm_analysis;
+pub(crate) use llm::synthesize_research_answer;
 #[cfg(test)]
 use llm::{
     adapt_news_llm_request, merge_llm_findings, news_llm_payload, news_llm_response_content,
@@ -764,14 +764,7 @@ async fn fetch_news_items(
         .unwrap_or(stocks);
 
     // Independent, additive sources — fetch stock sources and public sources concurrently, process in fixed order.
-    let (
-        guba_batch,
-        sina_batch,
-        ths_batch,
-        eastmoney_batch,
-        policy_result,
-        media_result,
-    ) = futures::join!(
+    let (guba_batch, sina_batch, ths_batch, eastmoney_batch, policy_result, media_result) = futures::join!(
         async {
             if guba_enabled {
                 Some(
@@ -1258,7 +1251,20 @@ fn parse_public_html_list(
                 .take(2)
                 .find_map(|element| {
                     let tag = element.value().name();
-                    if matches!(tag, "html" | "body" | "main" | "section" | "ul" | "ol" | "table" | "tbody" | "nav" | "header" | "footer") {
+                    if matches!(
+                        tag,
+                        "html"
+                            | "body"
+                            | "main"
+                            | "section"
+                            | "ul"
+                            | "ol"
+                            | "table"
+                            | "tbody"
+                            | "nav"
+                            | "header"
+                            | "footer"
+                    ) {
                         return None;
                     }
                     if element.select(&anchor_href_selector).take(3).count() > 2 {
@@ -1349,7 +1355,11 @@ fn classify_policy_item(mut item: Value, watchlist: &[Value]) -> Value {
         else {
             continue;
         };
-        let name = stock.get("name").and_then(Value::as_str).unwrap_or("").trim();
+        let name = stock
+            .get("name")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim();
         let digits = code_digits(&code).unwrap_or_default();
         if (!name.is_empty() && text.contains(name))
             || (!digits.is_empty() && contains_isolated_digits(&normalized, &digits))
@@ -1762,31 +1772,33 @@ async fn fetch_guba_community_batch(
         .collect::<Vec<_>>();
     let guba_client = build_guba_source_client(NEWS_TIMEOUT_SECS, network_payload);
     let extra_results = match guba_client {
-        Ok(ref safe_guba_client) => futures::stream::iter(valid_urls.into_iter().map(|url| {
-            let relation_map = &relation_map;
-            async move {
-                let html = http_get_text_with_policy(
-                    safe_guba_client,
-                    &url,
-                    "",
-                    NEWS_TIMEOUT_SECS,
-                    allow_powershell_fallback,
-                    false,
-                )
-                .await
-                .map_err(|error| format!("{url}: {error}"))?;
-                Ok::<Option<Value>, String>(parse_guba_post_article(
-                    &html,
-                    &url,
-                    stocks,
-                    relation_map,
-                    cutoff,
-                ))
-            }
-        }))
-        .buffer_unordered(NEWS_STOCK_FETCH_CONCURRENCY)
-        .collect::<Vec<_>>()
-        .await,
+        Ok(ref safe_guba_client) => {
+            futures::stream::iter(valid_urls.into_iter().map(|url| {
+                let relation_map = &relation_map;
+                async move {
+                    let html = http_get_text_with_policy(
+                        safe_guba_client,
+                        &url,
+                        "",
+                        NEWS_TIMEOUT_SECS,
+                        allow_powershell_fallback,
+                        false,
+                    )
+                    .await
+                    .map_err(|error| format!("{url}: {error}"))?;
+                    Ok::<Option<Value>, String>(parse_guba_post_article(
+                        &html,
+                        &url,
+                        stocks,
+                        relation_map,
+                        cutoff,
+                    ))
+                }
+            }))
+            .buffer_unordered(NEWS_STOCK_FETCH_CONCURRENCY)
+            .collect::<Vec<_>>()
+            .await
+        }
         Err(error) => valid_urls
             .into_iter()
             .map(|url| Err(format!("{url}: {error}")))

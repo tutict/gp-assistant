@@ -1540,13 +1540,19 @@ fn public_feed_unwraps_cdata_and_unescapes_entities() {
         items[0]["title"],
         "第一财经：A&B \"新能源\" 政策落地（PE < 15 且 ROE > 12%）"
     );
-    assert_eq!(items[0]["summary"], "扣非增速 < 10%，工信部发布最新支持方案");
+    assert_eq!(
+        items[0]["summary"],
+        "扣非增速 < 10%，工信部发布最新支持方案"
+    );
     assert!(items[0].get("published_at_epoch_ms").is_none());
     assert_eq!(
         parse_time_epoch_millis("Thu, 24 Dec 2026 09:00:00 GMT"),
         published_item_epoch(&items[0])
     );
-    assert_eq!(item_epoch(&items[0]), published_item_epoch(&items[0]).unwrap());
+    assert_eq!(
+        item_epoch(&items[0]),
+        published_item_epoch(&items[0]).unwrap()
+    );
 }
 
 #[test]
@@ -1624,11 +1630,9 @@ fn merge_and_write_deduplicates_canonical_url_collisions_and_unions_stock_codes(
         crate::external_data::Market::Global,
     )
     .expect("colliding canonical URLs must persist cleanly");
-    let reloaded = read_news_cache_items_for_market(
-        &cache_path,
-        crate::external_data::Market::Global,
-    )
-    .unwrap();
+    let reloaded =
+        read_news_cache_items_for_market(&cache_path, crate::external_data::Market::Global)
+            .unwrap();
     assert_eq!(reloaded.len(), 1);
     let _ = fs::remove_dir_all(root);
 }
@@ -1675,7 +1679,9 @@ fn transport_ssrf_and_debug_note_and_secret_redaction_guards_hold() {
     assert!(validate_guba_url("https://guba.eastmoney.com/news,000100,123.html").is_ok());
     assert!(validate_guba_url("file:///C:/Windows/win.ini").is_err());
     assert!(validate_guba_url("https://evil.example.com/news,000100,123.html").is_err());
-    assert!(is_debug_news_note("消息缓存：C:\\Users\\demo\\news-cache-hk.json。"));
+    assert!(is_debug_news_note(
+        "消息缓存：C:\\Users\\demo\\news-cache-hk.json。"
+    ));
     let iso = current_iso_like();
     assert!(
         parse_time_epoch_millis(&iso).is_some(),
@@ -1686,8 +1692,15 @@ fn transport_ssrf_and_debug_note_and_secret_redaction_guards_hold() {
         Some("sk-live-secret-token-99999"),
     );
     assert!(!redacted.contains("sk-live-secret-token-99999"));
-    assert!(!allows_powershell_fallback(Some(&json!({"proxy_mode": "manual", "proxy_url": "http://127.0.0.1:7890"}))));
-    assert!(!allows_powershell_fallback(Some(&json!({"proxy_mode": "direct"}))));
-    assert_eq!(parse_news_time("2026-12-24 09:00:00+08:00"), "2026-12-24 09:00:00+08:00");
+    assert!(!allows_powershell_fallback(Some(
+        &json!({"proxy_mode": "manual", "proxy_url": "http://127.0.0.1:7890"})
+    )));
+    assert!(!allows_powershell_fallback(Some(
+        &json!({"proxy_mode": "direct"})
+    )));
+    assert_eq!(
+        parse_news_time("2026-12-24 09:00:00+08:00"),
+        "2026-12-24 09:00:00+08:00"
+    );
     assert_eq!(parse_news_time("2026-12-24 a星期三"), "2026-12-24 00:00:00");
 }

@@ -191,8 +191,7 @@ where
     future.await
 }
 
-static HK_RESEARCH_SYNC_EPOCH: std::sync::atomic::AtomicU64 =
-    std::sync::atomic::AtomicU64::new(1);
+static HK_RESEARCH_SYNC_EPOCH: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
 pub(crate) fn hk_research_sync_epoch() -> u64 {
     HK_RESEARCH_SYNC_EPOCH.load(std::sync::atomic::Ordering::Acquire)

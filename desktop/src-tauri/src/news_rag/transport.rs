@@ -3,7 +3,8 @@ use crate::network::http::{
     read_public_response_bytes,
 };
 use crate::network::powershell::{
-    powershell_http_get_response_with_headers, powershell_http_get_response_with_headers_no_redirect,
+    powershell_http_get_response_with_headers,
+    powershell_http_get_response_with_headers_no_redirect,
 };
 use futures::StreamExt;
 use serde_json::Value;
@@ -152,7 +153,10 @@ pub(super) fn build_guba_source_client(
     )
 }
 
-fn transient_retry_delay(status: reqwest::StatusCode, headers: &reqwest::header::HeaderMap) -> Option<Duration> {
+fn transient_retry_delay(
+    status: reqwest::StatusCode,
+    headers: &reqwest::header::HeaderMap,
+) -> Option<Duration> {
     if !matches!(status.as_u16(), 429 | 503 | 504) {
         return None;
     }
@@ -233,18 +237,24 @@ pub(super) async fn http_get_text_with_policy(
         let ps_ua = user_agent.to_string();
         let ps_referer = referer.to_string();
         let ps_timeout = Duration::from_secs(timeout_secs.saturating_add(4));
-        let ps_future = crate::runtime::run_transport_bound("news powershell fallback", move || {
-            if allow_ps_redirect {
-                powershell_http_get_response_with_headers(&ps_url, timeout_secs, &ps_ua, &ps_referer)
-            } else {
-                powershell_http_get_response_with_headers_no_redirect(
-                    &ps_url,
-                    timeout_secs,
-                    &ps_ua,
-                    &ps_referer,
-                )
-            }
-        });
+        let ps_future =
+            crate::runtime::run_transport_bound("news powershell fallback", move || {
+                if allow_ps_redirect {
+                    powershell_http_get_response_with_headers(
+                        &ps_url,
+                        timeout_secs,
+                        &ps_ua,
+                        &ps_referer,
+                    )
+                } else {
+                    powershell_http_get_response_with_headers_no_redirect(
+                        &ps_url,
+                        timeout_secs,
+                        &ps_ua,
+                        &ps_referer,
+                    )
+                }
+            });
         match tokio::time::timeout(ps_timeout, ps_future).await {
             Ok(Ok(Ok(response))) => {
                 return Ok(decode_news_http_text(

@@ -138,7 +138,8 @@ fn default_dataset_kind() -> String {
 }
 
 fn default_dataset_disclosure() -> String {
-    "内置 GEPA 评测集为固定合成测试集，仅用于回归基线对比，不能单独作为真实用户对话效果证明。".to_string()
+    "内置 GEPA 评测集为固定合成测试集，仅用于回归基线对比，不能单独作为真实用户对话效果证明。"
+        .to_string()
 }
 
 fn default_replay_profile() -> String {

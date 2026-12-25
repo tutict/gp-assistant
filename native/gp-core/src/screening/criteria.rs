@@ -30,7 +30,10 @@ fn parse_cn_amount(raw: &str) -> Option<f64> {
     if trimmed.is_empty() || trimmed == "-" || trimmed == "--" || trimmed == "—" {
         return None;
     }
-    let without_yuan = trimmed.strip_suffix('元').unwrap_or(trimmed.as_str()).trim();
+    let without_yuan = trimmed
+        .strip_suffix('元')
+        .unwrap_or(trimmed.as_str())
+        .trim();
     let (num_part, scale) = if let Some(prefix) = without_yuan.strip_suffix('亿') {
         (prefix, 1e8_f64)
     } else if let Some(prefix) = without_yuan.strip_suffix('万') {
@@ -44,10 +47,12 @@ fn parse_cn_amount(raw: &str) -> Option<f64> {
 }
 
 fn institution_evidence_verdict(evidence: &CapitalEvidenceResult) -> Option<bool> {
-    let items = evidence
-        .items
-        .iter()
-        .chain(evidence.sections.iter().flat_map(|section| section.items.iter()));
+    let items = evidence.items.iter().chain(
+        evidence
+            .sections
+            .iter()
+            .flat_map(|section| section.items.iter()),
+    );
     for item in items {
         if item.category != "institution_lhb" {
             continue;
@@ -64,14 +69,22 @@ fn institution_evidence_verdict(evidence: &CapitalEvidenceResult) -> Option<bool
             }
         }
         if let (Some(buy), Some(sell)) = (
-            item.metrics.get("机构买入额").and_then(|v| parse_cn_amount(v)),
-            item.metrics.get("机构卖出额").and_then(|v| parse_cn_amount(v)),
+            item.metrics
+                .get("机构买入额")
+                .and_then(|v| parse_cn_amount(v)),
+            item.metrics
+                .get("机构卖出额")
+                .and_then(|v| parse_cn_amount(v)),
         ) {
             if buy >= 0.0 && sell >= 0.0 {
                 return Some(buy > sell);
             }
         }
-        if let Some(net) = item.metrics.get("机构净买额").and_then(|v| parse_cn_amount(v)) {
+        if let Some(net) = item
+            .metrics
+            .get("机构净买额")
+            .and_then(|v| parse_cn_amount(v))
+        {
             return Some(net > 0.0);
         }
     }

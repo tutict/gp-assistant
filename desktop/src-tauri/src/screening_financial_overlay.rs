@@ -149,7 +149,11 @@ pub(super) fn trend_warmup_start_date(start_date: &str, end_date: &str) -> Strin
                 .to_string();
             let requested = crate::market_domain::dates::compact_date_key(start_date)
                 .unwrap_or_else(|| start_date.to_string());
-            if requested <= warmup { requested } else { warmup }
+            if requested <= warmup {
+                requested
+            } else {
+                warmup
+            }
         })
         .unwrap_or_else(|| start_date.to_string())
 }
