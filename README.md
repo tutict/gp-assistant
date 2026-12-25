@@ -6,7 +6,22 @@
 
 > 股选优只提供研究、筛选和策略验证工具，不构成投资建议，不承诺任何收益。市场有风险，投资需谨慎。
 
-![股选优界面](./current-guxuanyou.png)
+## v0.6.5 界面截图
+
+下面展示桌面端的消息证据、回测结果和研究助手工作区。截图来自 v0.6.5 界面回归样例，行情与回测内容为测试数据，不代表实时市场数据或实际策略收益。
+
+<table>
+  <tr>
+    <td width="33%"><img src="docs/screenshots/v0.6.5/news-desktop-dark.png" alt="消息页展示新闻来源、更新时间与研究摘要" width="100%"></td>
+    <td width="33%"><img src="docs/screenshots/v0.6.5/backtest-desktop-dark.png" alt="回测页展示组合净值、基准对照与验证状态" width="100%"></td>
+    <td width="33%"><img src="docs/screenshots/v0.6.5/agent-desktop-dark.png" alt="研究助手页展示会话入口、快速模式和快捷问题" width="100%"></td>
+  </tr>
+  <tr>
+    <td align="center">消息与研究证据</td>
+    <td align="center">组合回测与指标</td>
+    <td align="center">研究助手工作区</td>
+  </tr>
+</table>
 
 ## v0.6.5 更新重点
 
