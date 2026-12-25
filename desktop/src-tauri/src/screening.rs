@@ -3102,7 +3102,6 @@ pub(crate) async fn prepare_backtest(
         .trim()
         .to_ascii_lowercase()
         .starts_with("adaptive_swing_v1");
-
     if request
         .strategy_mode
         .trim()
